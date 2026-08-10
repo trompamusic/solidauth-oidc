@@ -175,31 +175,20 @@ class TestOpCanDoDynamicRegistration:
         assert result is False
 
 
-class TestOpSupportsClientIDDocumentRegistration:
-    """Test cases for the op_supports_client_id_document_registration function."""
+class TestProviderConfiguration:
+    def test_accepts_advertised_webid_scope(self):
+        solid.validate_provider_configuration(
+            {"issuer": "https://example.com", "scopes_supported": ["openid", "webid"]}
+        )
 
-    def test_op_does_not_support_client_id_document_registration_missing_webid_scope(self):
-        """Test that function returns False when webid scope is not supported."""
-        op_config = {
-            "registration_endpoint": "https://example.com/register",
-            "registration_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": ["openid", "offline_access"],
-        }
+    @pytest.mark.parametrize("scopes", [None, [], ["openid", "offline_access"], "openid webid"])
+    def test_rejects_missing_or_invalid_webid_scope(self, scopes):
+        configuration = {"issuer": "https://example.com"}
+        if scopes is not None:
+            configuration["scopes_supported"] = scopes
 
-        result = solid.op_supports_client_id_document_registration(op_config)
-
-        assert result is False
-
-    def test_op_does_not_support_client_id_document_registration_missing_scopes_supported_field(self):
-        """Test that function returns False when scopes_supported field is missing."""
-        op_config = {
-            "registration_endpoint": "https://example.com/register",
-            "registration_endpoint_auth_methods_supported": ["none"],
-        }
-
-        result = solid.op_supports_client_id_document_registration(op_config)
-
-        assert result is False
+        with pytest.raises(solid.ProviderConfigurationError, match="webid"):
+            solid.validate_provider_configuration(configuration)
 
 
 class TestDynamicRegistration:

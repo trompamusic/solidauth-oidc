@@ -94,13 +94,13 @@ from sqlalchemy.orm import Session
 
 from solidauth import client, solid
 from solidauth.backend.db_backend import DBBackend
-from solidauth.db import Base
+from solidauth.migrations import upgrade
 
 # Supports sqlite or postgresql
 engine = create_engine("sqlite:///solidauth.db")
 
-# Create the database tables
-Base.metadata.create_all(engine)
+# Create or upgrade the solidauth-owned database tables
+upgrade(engine)
 
 session = Session(engine)
 backend = DBBackend(session)
@@ -191,6 +191,8 @@ The method returns `(True, token_response)` and stores the tokens on success. Ha
 failures return `(False, error_response)`; configuration and network failures may raise exceptions. State is consumed
 before the exchange, so start a new authentication flow after any failure.
 
+Token responses are keyed by `(issuer, webid, client_id)`.
+
 ### 3.
 
 Use `SolidClient.get_bearer_for_user` to create the headers for an authenticated request. It refreshes an expired
@@ -235,10 +237,9 @@ with the following solid provider software:
  - NSS (Node solid server)
  - Trinpod
 
-We know of the following issues with some providers and with our implementation:
+We know of the following issue with some providers and with our implementation:
 
  - We do not check the features that a provider supports before trying to do a registration, and modifying our request to contain only these features
- - NSS does not support client id documents
 
 # Acknowledgements
 
@@ -254,11 +255,11 @@ understand the present by richer interpretations of the past under grant agreeme
 
 ### Database migrations
 
-We have no method of making database migrations. If you want to make a change to the schema then you must
-delete the database and re-create it, or apply the migration manually. Create the database like this:
+Apply database migrations in the demo:
 
-    dropdb solid_oidc && createdb solid_oidc
-    uv run flask create-db
+    uv run flask solidauth-db-upgrade
+
+In other applications, call `solidauth.migrations.upgrade(engine)` with your SQLAlchemy engine or connection.
 
 ### Callback urls
 
@@ -294,7 +295,7 @@ Document URL. All affected users must then reauthenticate:
 
 To remove auth details for a specific user on a specific solid provider
 
-    delete from configuration_token
+    delete from token_response
 
 To remove our registered "app" from a solid provider
 
@@ -315,5 +316,3 @@ We've tested this app with
 - use.id
 - Trinpod
 - datapod.igrant.io
-
-Node solid server (NSS) does not support client id documents.

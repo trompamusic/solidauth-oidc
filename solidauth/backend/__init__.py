@@ -41,23 +41,23 @@ class SolidBackend(ABC):
         pass
 
     @abstractmethod
-    def save_configuration_token(self, issuer, profile, sub, client_id, token):
+    def save_token_response(self, issuer, webid, client_id, response):
         pass
 
     @abstractmethod
-    def update_configuration_token(self, issuer, profile, client_id, token):
+    def update_token_response(self, issuer, webid, client_id, response):
         pass
 
     @abstractmethod
-    def get_configuration_token(self, issuer, profile, client_id) -> model.ConfigurationToken:
+    def get_token_response(self, issuer, webid, client_id) -> model.TokenResponse:
         pass
 
     @abstractmethod
-    def delete_configuration_token(self, issuer, profile, client_id):
+    def delete_token_response(self, issuer, webid, client_id):
         pass
 
     @abstractmethod
-    def get_configuration_tokens(self):
+    def get_token_responses(self):
         pass
 
     @abstractmethod

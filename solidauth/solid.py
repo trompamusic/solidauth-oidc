@@ -32,6 +32,10 @@ class IDTokenValidationError(Exception):
         super().__init__(message)
 
 
+class ProviderConfigurationError(Exception):
+    """Raised when an OpenID Provider does not advertise the Solid-OIDC contract."""
+
+
 class RdfFetchError(Exception):
     """Base class for failures loading a URL into an RDF graph."""
 
@@ -169,6 +173,16 @@ def op_can_do_dynamic_registration(op_config):
     return "registration_endpoint" in op_config
 
 
+def validate_provider_configuration(op_config):
+    """Raise ProviderConfigurationError if discovery metadata lacks the webid scope."""
+    scopes_supported = op_config.get("scopes_supported")
+    if not isinstance(scopes_supported, list) or "webid" not in scopes_supported:
+        issuer = op_config.get("issuer", "the provider")
+        raise ProviderConfigurationError(
+            f"{issuer} is not a conforming Solid-OIDC provider: discovery metadata must advertise the 'webid' scope"
+        )
+
+
 def validate_id_token_claims(claims, expected_issuer, client_id, max_age=None, nonce=None):
     """
     Validate ID token claims according to OpenID Connect Core 1.0 specification.
@@ -188,6 +202,23 @@ def validate_id_token_claims(claims, expected_issuer, client_id, max_age=None, n
         raise IDTokenValidationError(
             "INVALID_ISSUER", f"Invalid issuer: expected {expected_issuer}, got {claims.get('iss')}"
         )
+
+    # 2026-09-07: OIDC Core 1.0 errata set 2, section 2, requires sub:
+    # https://openid.net/specs/openid-connect-core-1_0-errata2.html#IDToken
+    # Solid-OIDC sections 9.1/9.1.1 require webid in addition to sub -
+    # living draft at this revision claims so:
+    # https://github.com/solid/solid-oidc/blob/579ffbcccac05316ce1a75caae2d75ce323c49a9/index.bs#L335-L383
+    # Require both claims but only use webid as the persisted user identity.
+    sub = claims.get("sub")
+    if not isinstance(sub, str) or not sub:
+        raise IDTokenValidationError("INVALID_SUB", "Missing or invalid 'sub' claim")
+
+    webid = claims.get("webid")
+    if not isinstance(webid, str) or not webid:
+        raise IDTokenValidationError("INVALID_WEBID", "Missing or invalid 'webid' claim")
+    parsed_webid = urllib.parse.urlsplit(webid)
+    if parsed_webid.scheme not in {"http", "https"} or not parsed_webid.netloc:
+        raise IDTokenValidationError("INVALID_WEBID", "The 'webid' claim must be an HTTP(S) URL")
 
     # Validate audience
     aud = claims.get("aud")
@@ -290,46 +321,6 @@ def get_jwt_kid(token):
         return None
 
 
-def op_supports_client_id_document_registration(op_config):
-    """
-    Check if a Solid Provider supports client ID document registration.
-
-    According to the Solid-OIDC specification, this is becoming the preferred way to identify a client:
-    https://solidproject.org/TR/oidc#clientids
-    > Solid applications SHOULD use a URI that can be dereferenced as a [Client ID Document](https://solidproject.org/TR/oidc#clientids-document).
-
-    The linked Github issue at https://github.com/solid/solid-oidc/issues/78 seems to indicate that the "token endpoint authentication" value of "none"
-    indicates that this is how to specify that a server can support it (https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication),
-    the field in the well-known RS configuration is "token_endpoint_auth_methods_supported".
-    However inrupt pod spaces (ESS) and trinpod do not report "none" in this endpoint but do allow authentication with a client id document.
-
-    Inrupt has some documentation about this: https://docs.inrupt.com/developer-tools/javascript/client-libraries/tutorial/authenticate-client/
-    > A Client ID can be:
-    > - a URL that dereferences to a [Client ID Document](https://solid.github.io/solid-oidc/#clientids-document).
-    > - a value that has been registered using either [OIDC dynamic or static registration](https://solid.github.io/solid-oidc/#clientids-oidc).
-
-    Looking through the source of inrupt solid-client-authn with the help of cursor, it seems that the library checks that
-    "scopes_supported" includes "webid".
-
-    This is reported in the solid-oidc spec as:
-    > An OpenID Provider that conforms to the Solid-OIDC specification MUST advertise it in the OpenID Connect Discovery 1.0 [OIDC.Discovery](https://solidproject.org/TR/oidc#biblio-oidcdiscovery) resource by including `webid` in its `scopes_supported` metadata property.
-
-    in Testing, only solidweb.org (NSS) didn't support a client id document, and in fact it doesn't include "webid" in the supported scopes.
-    It seems that if a provider app fully supports the solid spec then it will both include webid, and will support client id documents
-
-    Therefore we only test that the provider supports "webid" in its scopes_supported.
-
-    Args:
-        op_config: OpenID Provider configuration dictionary
-
-    Returns:
-        bool: True if client ID document registration is supported, False otherwise
-    """
-    # Check if the provider supports the 'webid' scope
-    scopes_supported = op_config.get("scopes_supported", [])
-    return "webid" in scopes_supported
-
-
 def dynamic_registration(registration_request, op_config):
     """Register an app with a provider"""
     if "registration_endpoint" not in op_config:
@@ -420,8 +411,8 @@ def validate_auth_callback(keypair, code_verifier, auth_code, provider_info, cli
         return False, data
 
 
-def refresh_auth_token(keypair, provider_info, client_id, configuration_token, auth=None):
-    refresh_token = configuration_token.data["refresh_token"]
+def refresh_auth_token(keypair, provider_info, client_id, token_response, auth=None):
+    refresh_token = token_response.data["refresh_token"]
     data = {
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,

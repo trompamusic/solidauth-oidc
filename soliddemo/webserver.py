@@ -171,10 +171,7 @@ def web_register():
         flask.session["use_client_id_document"] = use_client_id_document
         return flask.render_template("register.html", log_messages=log_messages, auth_url=auth_url)
 
-    except (
-        client.NoProviderError,
-        client.ClientIDDocumentRegistrationNotSupportedError,
-    ) as e:
+    except (client.NoProviderError, solidauth.solid.ProviderConfigurationError) as e:
         return flask.render_template("register.html", log_messages=[str(e)])
 
 
@@ -201,8 +198,8 @@ def web_redirect():
     try:
         cl = client.SolidClient(backend, client_id_document_url)
         success, data = cl.authentication_callback(auth_code, state, provider, redirect_uri)
-    except client.BadClientIdError as e:
-        error_message = f"Client registration error: {e!s}"
+    except (client.BadClientIdError, solidauth.solid.ProviderConfigurationError) as e:
+        error_message = f"Solid authentication configuration error: {e!s}"
         return flask.render_template("error.html", error_message=error_message)
 
     if success:

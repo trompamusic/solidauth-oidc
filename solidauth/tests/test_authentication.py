@@ -5,8 +5,14 @@ import jwcrypto.jwk
 import jwcrypto.jwt
 import pytest
 
-from solidauth.client import ClientIDDocumentRegistrationNotSupportedError, NoSuchAuthenticationError, SolidClient
-from solidauth.solid import IDTokenValidationError, get_jwt_kid, select_jwk_by_kid, validate_id_token_claims
+from solidauth.client import NoSuchAuthenticationError, SolidClient
+from solidauth.solid import (
+    IDTokenValidationError,
+    ProviderConfigurationError,
+    get_jwt_kid,
+    select_jwk_by_kid,
+    validate_id_token_claims,
+)
 
 
 class TestJWTKeySelection:
@@ -130,6 +136,18 @@ class TestIDTokenValidation:
         """Test successful validation of valid claims."""
         # Should not raise any exception
         validate_id_token_claims(valid_claims, "https://example.com", "test_client_id")
+
+    @pytest.mark.parametrize("sub", [None, "", 123])
+    def test_validate_id_token_claims_rejects_invalid_sub(self, valid_claims, sub):
+        valid_claims["sub"] = sub
+        with pytest.raises(IDTokenValidationError, match="Missing or invalid 'sub'"):
+            validate_id_token_claims(valid_claims, "https://example.com", "test_client_id")
+
+    @pytest.mark.parametrize("webid", [None, "", 123, "did:example:alice", "ftp://example.com/alice"])
+    def test_validate_id_token_claims_rejects_invalid_webid(self, valid_claims, webid):
+        valid_claims["webid"] = webid
+        with pytest.raises(IDTokenValidationError, match="webid"):
+            validate_id_token_claims(valid_claims, "https://example.com", "test_client_id")
 
     def test_validate_id_token_claims_invalid_issuer(self, valid_claims):
         """Test validation fails with invalid issuer."""
@@ -297,9 +315,9 @@ class TestJWTKeySelectionIntegration:
 class TestClientIDDocumentRegistration:
     """Test cases for client ID document registration checking."""
 
+    @patch("solidauth.client.solid.get_openid_configuration")
     @patch("solidauth.client.solid.is_webid", return_value=False)
-    def test_generate_authentication_url_raises_error_when_client_id_document_not_supported(self, _mock_is_webid):
-        """Test that generate_authentication_url raises error when client ID document registration is not supported."""
+    def test_cached_invalid_configuration_is_refetched_once(self, _mock_is_webid, mock_discovery):
         backend = Mock()
         backend.get_resource_server_configuration.return_value = {
             "issuer": "https://issuer.example",
@@ -310,18 +328,33 @@ class TestClientIDDocumentRegistration:
             "registration_endpoint_auth_methods_supported": ["client_secret_basic"],
         }
         backend.get_resource_server_keys.return_value = {"keys": []}
-        backend.get_client_registration.return_value = None
         backend.get_state_data.return_value = None
-        backend.set_state_data = Mock()
-        backend.save_resource_server_configuration = Mock()
-        backend.save_resource_server_keys = Mock()
+        mock_discovery.return_value = {
+            "issuer": "https://issuer.example",
+            "scopes_supported": ["openid", "webid", "offline_access"],
+        }
 
-        with pytest.raises(
-            ClientIDDocumentRegistrationNotSupportedError, match="does not support client ID document registration"
-        ):
+        with patch("solidauth.client.solid.generate_authorization_request", return_value="https://issuer/auth"):
             SolidClient(backend, "https://base.example").generate_authentication_url(
                 "https://issuer.example", {}, "https://redirect.example"
             )
+
+        mock_discovery.assert_called_once_with("https://issuer.example")
+        backend.save_resource_server_configuration.assert_not_called()
+
+    @patch("solidauth.client.solid.get_openid_configuration")
+    @patch("solidauth.client.solid.is_webid", return_value=False)
+    def test_fresh_invalid_configuration_is_rejected(self, _mock_is_webid, mock_discovery):
+        backend = Mock()
+        backend.get_resource_server_configuration.return_value = None
+        backend.get_resource_server_keys.return_value = None
+        mock_discovery.return_value = {
+            "issuer": "https://issuer.example",
+            "scopes_supported": ["openid", "offline_access"],
+        }
+
+        with pytest.raises(ProviderConfigurationError, match="webid"):
+            SolidClient(backend).generate_authentication_url("https://issuer.example", {}, "https://redirect.example")
 
     def test_constructor_rejects_boolean_client_identity(self):
         with pytest.raises(TypeError, match="string or None"):
@@ -329,7 +362,7 @@ class TestClientIDDocumentRegistration:
 
     def test_document_client_uses_exact_url_for_token_lookup(self):
         backend = Mock()
-        backend.get_configuration_token.return_value = None
+        backend.get_token_response.return_value = None
         client_id = "https://client.example/id.jsonld"
 
         with pytest.raises(NoSuchAuthenticationError):
@@ -338,19 +371,19 @@ class TestClientIDDocumentRegistration:
             )
 
         backend.get_client_registration.assert_not_called()
-        backend.get_configuration_token.assert_called_once_with(
+        backend.get_token_response.assert_called_once_with(
             "https://issuer.example", "https://pod.example/profile#me", client_id
         )
 
     def test_dynamic_client_uses_registered_exact_id_for_token_lookup(self):
         backend = Mock()
         backend.get_client_registration.return_value = {"client_id": "dynamic", "client_secret": "secret"}
-        backend.get_configuration_token.return_value = None
+        backend.get_token_response.return_value = None
 
         with pytest.raises(NoSuchAuthenticationError):
             SolidClient(backend).get_valid_access_token("https://issuer.example", "https://pod.example/profile#me")
 
-        backend.get_configuration_token.assert_called_once_with(
+        backend.get_token_response.assert_called_once_with(
             "https://issuer.example", "https://pod.example/profile#me", "dynamic"
         )
 
@@ -360,13 +393,16 @@ class TestStateParameterSecurity:
 
     def test_state_deleted_after_callback_success(self):
         backend = Mock()
-        backend.get_resource_server_configuration.return_value = {"issuer": "https://issuer.example"}
+        backend.get_resource_server_configuration.return_value = {
+            "issuer": "https://issuer.example",
+            "scopes_supported": ["openid", "webid", "offline_access"],
+        }
         backend.get_state_data.return_value = {"code_verifier": "verifier", "issuer": "https://issuer.example"}
         backend.get_resource_server_keys.return_value = {"keys": [{"kid": "kid1"}]}
         backend.get_relying_party_keys.return_value = "{}"
         backend.get_client_registration.return_value = {"client_id": "cid", "client_secret": "secret"}
         backend.get_client_id_and_secret_for_provider = Mock(return_value=("cid", "secret"))
-        backend.save_configuration_token = Mock()
+        backend.save_token_response = Mock()
         backend.delete_state_data = Mock()
 
         with (
@@ -377,20 +413,31 @@ class TestStateParameterSecurity:
             patch("solidauth.client.solid.validate_id_token_claims"),
             patch("solidauth.client.jwcrypto.jwt.JWT") as mock_jwt,
         ):
-            mock_jwt.return_value.claims = '{"iss": "https://issuer.example", "sub": "sub", "webid": "webid"}'
+            mock_jwt.return_value.claims = (
+                '{"iss": "https://issuer.example", "sub": "sub", "webid": "https://pod.example/profile#me"}'
+            )
             SolidClient(backend).authentication_callback("auth_code", "state123", "https://issuer.example", "redirect")
 
         backend.delete_state_data.assert_called_once_with("state123")
+        backend.save_token_response.assert_called_once_with(
+            "https://issuer.example",
+            "https://pod.example/profile#me",
+            "cid",
+            {"id_token": "token"},
+        )
 
     def test_state_deleted_after_callback_failure(self):
         backend = Mock()
-        backend.get_resource_server_configuration.return_value = {"issuer": "https://issuer.example"}
+        backend.get_resource_server_configuration.return_value = {
+            "issuer": "https://issuer.example",
+            "scopes_supported": ["openid", "webid", "offline_access"],
+        }
         backend.get_state_data.return_value = {"code_verifier": "verifier", "issuer": None}
         backend.get_resource_server_keys.return_value = {"keys": [{"kid": "kid1"}]}
         backend.get_relying_party_keys.return_value = "{}"
         backend.get_client_registration.return_value = {"client_id": "cid", "client_secret": "secret"}
         backend.get_client_id_and_secret_for_provider = Mock(return_value=("cid", "secret"))
-        backend.save_configuration_token = Mock()
+        backend.save_token_response = Mock()
         backend.delete_state_data = Mock()
 
         with (

@@ -26,6 +26,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
+    "alembic~=1.16",
     "jwcrypto~=1.5.8",
     "oic>=1.7.0",
     "rdflib~=7.0",
@@ -39,6 +40,9 @@ Repository = "https://github.com/trompamusic/solidauth-oidc"
 [tool.setuptools.packages.find]
 include = ["solidauth*"]
 exclude = ["solidauth.tests*"]
+
+[tool.setuptools.package-data]
+"solidauth.migrations" = ["script.py.mako"]
 
 [tool.ruff]
 line-length = 120

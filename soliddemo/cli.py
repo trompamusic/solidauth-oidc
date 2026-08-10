@@ -35,6 +35,19 @@ def make_solid_client(backend, use_client_id_document):
     return client.SolidClient(backend, get_client_id_document_url(use_client_id_document))
 
 
+def get_valid_provider_configuration(provider):
+    provider_configuration = get_backend().get_resource_server_configuration(provider)
+    if provider_configuration is not None:
+        try:
+            solid.validate_provider_configuration(provider_configuration)
+            return provider_configuration
+        except solid.ProviderConfigurationError:
+            pass
+    provider_configuration = solid.get_openid_configuration(provider)
+    solid.validate_provider_configuration(provider_configuration)
+    return provider_configuration
+
+
 @cli_bp.cli.command()
 def create_key():
     """Step 1, Create a local key for use by the service"""
@@ -79,10 +92,12 @@ def get_provider_configuration_from_profile(profileurl):
     provider_keys = get_backend().get_resource_server_keys(provider)
 
     if provider_configuration and provider_keys:
-        print(f"Configuration for {provider} already exists, quitting")
+        get_valid_provider_configuration(provider)
+        print(f"Valid configuration for {provider} already exists, quitting")
         return
 
     openid_conf = solid.get_openid_configuration(provider)
+    solid.validate_provider_configuration(openid_conf)
     # Get the canonical provider url from the openid configuration (e.g. https://solidcommunity.net vs https://solidcommunity.net/)
     provider = openid_conf.get("issuer", provider)
     get_backend().save_resource_server_configuration(provider, openid_conf)
@@ -102,10 +117,12 @@ def get_provider_configuration(provider):
     provider_keys = get_backend().get_resource_server_keys(provider)
 
     if provider_configuration and provider_keys:
-        print(f"Configuration for {provider} already exists, quitting")
+        get_valid_provider_configuration(provider)
+        print(f"Valid configuration for {provider} already exists, quitting")
         return
 
     openid_conf = solid.get_openid_configuration(provider)
+    solid.validate_provider_configuration(openid_conf)
     # Get the canonical provider url from the openid configuration (e.g. https://solidcommunity.net vs https://solidcommunity.net/)
     provider = openid_conf.get("issuer", provider)
     get_backend().save_resource_server_configuration(provider, openid_conf)
@@ -127,39 +144,28 @@ def register(provider, use_client_id_document):
     add additional debugging output when testing.
     """
 
-    provider_config = get_backend().get_resource_server_configuration(provider)
+    provider_config = get_valid_provider_configuration(provider)
 
     if not provider_config:
         print("No configuration exists for this provider, use `lookup-op` or `get-provider-configuration` first")
         return
 
-    existing_registration = get_backend().get_client_registration(provider)
-    if existing_registration:
-        print(f"Registration for {provider} already exists, skipping {existing_registration['client_id']}")
-        return
-
-    if not solid.op_can_do_dynamic_registration(provider_config):
-        # Provider doesn't support dynamic registration - while solid allows us to use a
-        # manually created client ("static registration"), we don't want to deal with this
-        raise client.ClientDoesNotSupportDynamicRegistration(
-            f"Provider {provider} does not support dynamic client registration. "
-            f"Registration endpoint: {provider_config.get('registration_endpoint', 'not available')}"
-        )
-
     if use_client_id_document:
-        # Generate a client URL that points to our client metadata document
-        # Section 5 of the Solid-OIDC spec (https://solidproject.org/TR/oidc#clientids) says
-        # OAuth and OIDC require the Client application to identify itself to the OP and RS by presenting a client identifier (Client ID). Solid applications SHOULD use a URI that can be dereferenced as a Client ID Document.
-        # this means that "token_endpoint_auth_methods_supported" should include "none", otherwise this is not supported
-        # https://github.com/solid/solid-oidc/issues/78
-        # If we want to use this, then there is no "registration" step, we just use the URL as the client_id
-        # at the auth request step.
         client_id = make_solid_client(get_backend(), True).client_id_document_url
         print("App config requests what we use a client ID document, not dynamic registration")
         print("   (--use-client-id-document flag is set)")
         print("as a result, registration doesn't exist. Move directly to auth request")
         return
     else:
+        existing_registration = get_backend().get_client_registration(provider)
+        if existing_registration:
+            print(f"Registration for {provider} already exists, skipping {existing_registration['client_id']}")
+            return
+        if not solid.op_can_do_dynamic_registration(provider_config):
+            raise client.ClientDoesNotSupportDynamicRegistration(
+                f"Provider {provider} does not support dynamic client registration. "
+                f"Registration endpoint: {provider_config.get('registration_endpoint', 'not available')}"
+            )
         print("Requested to do dynamic client registration")
         registration_request = get_sample_client_registration(
             current_app.config["BASE_URL"], [current_app.config["REDIRECT_URL"]]
@@ -184,7 +190,7 @@ def auth_request(profileurl, use_client_id_document):
     """
     provider = solid.lookup_provider_from_profile(profileurl)
 
-    provider_configuration = get_backend().get_resource_server_configuration(provider)
+    provider_configuration = get_valid_provider_configuration(provider)
 
     if use_client_id_document:
         print("Using client_id as URL for auth request")
@@ -246,7 +252,7 @@ def exchange_auth(code, state, provider, use_client_id_document):
     if provider is None:
         print(f"No provider provided, using issuer from state: {backend_state['issuer']}")
         provider = backend_state["issuer"]
-    provider_config = backend.get_resource_server_configuration(provider)
+    provider_config = get_valid_provider_configuration(provider)
 
     keypair = solid.load_key(backend.get_relying_party_keys())
 
@@ -278,17 +284,9 @@ def exchange_auth(code, state, provider, use_client_id_document):
                 print(f"ID token validation failed: {e}")
                 return False, {"error": "invalid_token", "error_description": str(e)}
 
-            if "webid" in claims:
-                # The user's web id should be in the 'webid' key, but this doesn't always exist
-                # (used to be 'sub'). Node Solid Server still uses sub, but other services put a
-                # different value in this field
-                webid = claims["webid"]
-            else:
-                webid = claims["sub"]
             issuer = claims["iss"]
-            sub = claims["sub"]
-            backend.save_configuration_token(issuer, webid, sub, client_id, resp)
-            print("Successfully validated ID token and saved configuration")
+            backend.save_token_response(issuer, claims["webid"], client_id, resp)
+            print("Successfully validated ID token and saved token response")
             return True, resp
 
         except ValueError as e:
@@ -348,7 +346,7 @@ def refresh(profile, use_client_id_document):
 
     c = make_solid_client(backend, use_client_id_document)
     keypair = solid.load_key(backend.get_relying_party_keys())
-    provider_info = backend.get_resource_server_configuration(provider)
+    provider_info = get_valid_provider_configuration(provider)
 
     # Use the same authentication method as during initial token exchange
     if use_client_id_document:
@@ -361,21 +359,21 @@ def refresh(profile, use_client_id_document):
         client_id = c.client_id_document_url
     else:
         client_id = c.get_client_id_and_secret_for_provider(provider)[0]
-    configuration_token = backend.get_configuration_token(provider, profile, client_id)
-    if not configuration_token:
-        print("No configuration token found, authenticate with `auth-request` and `exchange-auth` first")
+    token_response = backend.get_token_response(provider, profile, client_id)
+    if not token_response:
+        print("No token response found, authenticate with `auth-request` and `exchange-auth` first")
         return
-    client_id = configuration_token.client_id
-    if not configuration_token.has_expired():
-        print("Configuration token has not expired, skipping refresh")
+    client_id = token_response.client_id
+    if not token_response.has_expired():
+        print("Token response has not expired, skipping refresh")
         return
 
-    status, resp = solid.refresh_auth_token(keypair, provider_info, client_id, configuration_token, auth)
+    status, resp = solid.refresh_auth_token(keypair, provider_info, client_id, token_response, auth)
     print(f"{status=}")
     print(resp)
 
     if status:
-        backend.update_configuration_token(provider, profile, client_id, resp)
+        backend.update_token_response(provider, profile, client_id, resp)
         print("Token updated")
     else:
         print(f"Failure updating token: {status}")

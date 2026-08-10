@@ -69,116 +69,99 @@ class DBBackend(SolidBackend):
         self.session.add(cr)
         self.session.commit()
 
-    def save_configuration_token(self, issuer, profile, sub, client_id, token):
-        # In the case that the token already exists, update it
-        existing_token = self.get_configuration_token(issuer, profile, client_id)
-        if existing_token:
-            self.update_configuration_token(issuer, profile, client_id, token)
+    def _get_token_response_row(self, issuer, webid, client_id):
+        return (
+            self.session.query(db.TokenResponse)
+            .filter_by(issuer=issuer, webid=webid, client_id=client_id)
+            .one_or_none()
+        )
+
+    @staticmethod
+    def _set_token_response_data(token_response, response):
+        token_response.data = response
+        token_response.added = datetime.datetime.now(tz=datetime.UTC)
+
+    def save_token_response(self, issuer, webid, client_id, response):
+        existing_response = self._get_token_response_row(issuer, webid, client_id)
+        if existing_response is not None:
+            self._set_token_response_data(existing_response, response)
+            self.session.commit()
             return
-        else:
-            # Look up the client registration to set the foreign key
-            client_registration = (
-                self.session.query(db.ClientRegistration).filter_by(provider=issuer, client_id=client_id).one_or_none()
-            )
 
-            ct = db.ConfigurationToken(
-                issuer=issuer,
-                profile=profile,
-                sub=sub,
-                client_id=client_id,
-                data=token,
-                client_registration_id=client_registration.id if client_registration else None,
-            )
-            self.session.merge(ct)
+        client_registration = (
+            self.session.query(db.ClientRegistration).filter_by(provider=issuer, client_id=client_id).one_or_none()
+        )
+        token_response = db.TokenResponse(
+            issuer=issuer,
+            webid=webid,
+            client_id=client_id,
+            data=response,
+            client_registration_id=client_registration.id if client_registration else None,
+        )
+        self.session.add(token_response)
+        try:
+            self.session.commit()
+        except sqlalchemy.exc.IntegrityError:
+            self.session.rollback()
+            existing_response = self._get_token_response_row(issuer, webid, client_id)
+            if existing_response is None:
+                raise
+            self._set_token_response_data(existing_response, response)
             self.session.commit()
 
-    def update_configuration_token(self, issuer, profile, client_id, token):
-        ct = (
-            self.session.query(db.ConfigurationToken)
-            .filter_by(issuer=issuer, profile=profile, client_id=client_id)
-            .first()
-        )
-        if ct:
-            ct.data = token
-            ct.added = datetime.datetime.now(tz=datetime.UTC)
-            self.session.add(ct)
+    def update_token_response(self, issuer, webid, client_id, response):
+        token_response = self._get_token_response_row(issuer, webid, client_id)
+        if token_response:
+            self._set_token_response_data(token_response, response)
             self.session.commit()
 
-    def get_configuration_token(self, issuer, profile, client_id):
-        """Get the token for an exact issuer, profile, and client ID."""
-        ct = (
-            self.session.query(db.ConfigurationToken)
-            .options(joinedload(db.ConfigurationToken.client_registration))
-            .filter_by(issuer=issuer, profile=profile, client_id=client_id)
-            .one_or_none()
-        )
-
-        if ct:
-            client_registration = None
-            if ct.client_registration:
-                client_registration = model.ClientRegistration(
-                    provider=ct.client_registration.provider,
-                    client_id=ct.client_registration.client_id,
-                    data=ct.client_registration.data,
-                )
-            return model.ConfigurationToken(
-                issuer=ct.issuer,
-                sub=ct.sub,
-                profile=ct.profile,
-                client_id=ct.client_id,
-                added=ct.added,
-                data=ct.data,
-                client_registration=client_registration,
+    @staticmethod
+    def _to_model(token_response):
+        client_registration = None
+        if token_response.client_registration:
+            client_registration = model.ClientRegistration(
+                provider=token_response.client_registration.provider,
+                client_id=token_response.client_registration.client_id,
+                data=token_response.client_registration.data,
             )
-        else:
-            return None
+        return model.TokenResponse(
+            issuer=token_response.issuer,
+            webid=token_response.webid,
+            client_id=token_response.client_id,
+            added=token_response.added,
+            data=token_response.data,
+            client_registration=client_registration,
+        )
 
-    def delete_configuration_token(self, issuer, profile, client_id):
-        ct = (
-            self.session.query(db.ConfigurationToken)
-            .filter_by(issuer=issuer, profile=profile, client_id=client_id)
+    def get_token_response(self, issuer, webid, client_id):
+        token_response = (
+            self.session.query(db.TokenResponse)
+            .options(joinedload(db.TokenResponse.client_registration))
+            .filter_by(issuer=issuer, webid=webid, client_id=client_id)
             .one_or_none()
         )
-        if ct:
-            self.session.delete(ct)
+        return self._to_model(token_response) if token_response else None
+
+    def delete_token_response(self, issuer, webid, client_id):
+        token_response = self._get_token_response_row(issuer, webid, client_id)
+        if token_response:
+            self.session.delete(token_response)
             self.session.commit()
 
     def delete_client_id_document_tokens(self):
         deleted = (
-            self.session.query(db.ConfigurationToken)
-            .where(db.ConfigurationToken.client_registration_id.is_(None))
+            self.session.query(db.TokenResponse)
+            .where(db.TokenResponse.client_registration_id.is_(None))
             .delete(synchronize_session=False)
         )
         self.session.commit()
         return deleted
 
-    def get_configuration_tokens(self):
-        cts = (
-            self.session.query(db.ConfigurationToken)
-            .options(joinedload(db.ConfigurationToken.client_registration))
-            .all()
+    def get_token_responses(self):
+        token_responses = (
+            self.session.query(db.TokenResponse).options(joinedload(db.TokenResponse.client_registration)).all()
         )
-        result = []
-        for ct in cts:
-            client_registration = None
-            if ct.client_registration:
-                client_registration = model.ClientRegistration(
-                    provider=ct.client_registration.provider,
-                    client_id=ct.client_registration.client_id,
-                    data=ct.client_registration.data,
-                )
-            result.append(
-                model.ConfigurationToken(
-                    issuer=ct.issuer,
-                    sub=ct.sub,
-                    profile=ct.profile,
-                    client_id=ct.client_id,
-                    added=ct.added,
-                    data=ct.data,
-                    client_registration=client_registration,
-                )
-            )
-        return result
+        return [self._to_model(token_response) for token_response in token_responses]
 
     def get_state_data(self, state):
         st = self.session.query(db.State).filter_by(state=state).first()

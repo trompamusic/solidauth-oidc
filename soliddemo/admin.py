@@ -33,7 +33,7 @@ def init_admin():
 
     extensions.admin.add_view(AuthModelView(soliddemo.db.User, extensions.db.session))
     extensions.admin.add_view(ClientRegistrationModelView(solidauth.db.ClientRegistration, extensions.db.session))
-    extensions.admin.add_view(AuthModelView(solidauth.db.ConfigurationToken, extensions.db.session))
+    extensions.admin.add_view(AuthModelView(solidauth.db.TokenResponse, extensions.db.session))
     extensions.admin.add_view(AuthModelView(solidauth.db.RelyingPartyKey, extensions.db.session))
     extensions.admin.add_view(AuthModelView(solidauth.db.ResourceServerKeys, extensions.db.session))
     extensions.admin.add_view(AuthModelView(solidauth.db.ResourceServerConfiguration, extensions.db.session))

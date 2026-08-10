@@ -48,36 +48,30 @@ class ClientRegistration(Base):
     provider: Mapped[str] = mapped_column(Text, nullable=False, index=True, unique=True)
     client_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     data: Mapped[dict] = mapped_column(JSON_DATA)
-    configuration_tokens: Mapped[list["ConfigurationToken"]] = relationship(
-        "ConfigurationToken", back_populates="client_registration"
-    )
+    token_responses: Mapped[list["TokenResponse"]] = relationship("TokenResponse", back_populates="client_registration")
 
     def __repr__(self):
         return f"<ClientRegistration {self.id} ({self.provider})>"
 
 
-class ConfigurationToken(Base):
-    __tablename__ = "configuration_token"
+class TokenResponse(Base):
+    __tablename__ = "token_response"
     id: Mapped[int] = mapped_column(primary_key=True)
     client_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     issuer: Mapped[str] = mapped_column(Text, nullable=False, index=True)
-    sub: Mapped[str] = mapped_column(Text, nullable=False)
-    profile: Mapped[str] = mapped_column(Text, nullable=False)
+    webid: Mapped[str] = mapped_column(Text, nullable=False)
     added: Mapped[datetime.datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )
     data: Mapped[dict] = mapped_column(JSON_DATA)
     client_registration_id: Mapped[int] = mapped_column(ForeignKey("client_registration.id"), nullable=True)
     client_registration: Mapped["ClientRegistration"] = relationship(
-        "ClientRegistration", back_populates="configuration_tokens"
+        "ClientRegistration", back_populates="token_responses"
     )
-    __table_args__ = (
-        Index("configuration_token_idx_issuer_sub", "issuer", "sub", "client_id", unique=True),
-        Index("configuration_token_idx_issuer_profile", "issuer", "profile", "client_id", unique=True),
-    )
+    __table_args__ = (Index("token_response_idx_issuer_webid", "issuer", "webid", "client_id", unique=True),)
 
     def __repr__(self):
-        return f"<ConfigurationToken {self.id} ({self.issuer}, {self.sub}, {self.client_id})>"
+        return f"<TokenResponse {self.id} ({self.issuer}, {self.webid}, {self.client_id})>"
 
 
 class State(Base):

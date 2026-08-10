@@ -2,7 +2,7 @@ from getpass import getpass
 
 from flask.cli import with_appcontext
 
-from solidauth.db import Base
+from solidauth.migrations import upgrade
 from soliddemo.cli import cli_bp
 from soliddemo.db import User
 from soliddemo.extensions import db
@@ -17,12 +17,17 @@ app.register_blueprint(cli_bp)
 @app.cli.command("create-db")
 def create_database():
     """Create database tables"""
-    # This doesn't use the Flask-SQLAlchemy create_all method, as we have other
-    # tables that aren't part of that extension's declarative base
     print("Creating database tables...")
     db.create_all()
-    Base.metadata.create_all(db.engine)
+    upgrade(db.engine)
     print("Done")
+
+
+@app.cli.command("solidauth-db-upgrade")
+def upgrade_solidauth_database():
+    """Upgrade solidauth-owned tables to the latest schema."""
+    upgrade(db.engine)
+    print("Solidauth database upgraded")
 
 
 @app.cli.command("create-user")

@@ -30,10 +30,9 @@ class ClientRegistration:
 
 
 @dataclass
-class ConfigurationToken:
+class TokenResponse:
     issuer: str
-    sub: str
-    profile: str
+    webid: str
     client_id: str
     added: datetime.datetime
     data: dict

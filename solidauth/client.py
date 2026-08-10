@@ -31,10 +31,6 @@ class BadClientIdError(Exception):
     """Raised when client registration is missing or invalid."""
 
 
-class ClientIDDocumentRegistrationNotSupportedError(Exception):
-    """Raised when client ID document registration is not supported by the provider."""
-
-
 class SolidClient:
     def __init__(self, backend: SolidBackend, client_id_document_url: str | None = None):
         if isinstance(client_id_document_url, bool) or (
@@ -50,6 +46,18 @@ class SolidClient:
         client_id, client_secret = self.get_client_id_and_secret_for_provider(provider)
         return client_id, (client_id, client_secret)
 
+    def _get_valid_provider_configuration(self, provider):
+        provider_config = self.backend.get_resource_server_configuration(provider)
+        if provider_config is not None:
+            try:
+                solid.validate_provider_configuration(provider_config)
+                return provider_config
+            except solid.ProviderConfigurationError:
+                pass
+        provider_config = solid.get_openid_configuration(provider)
+        solid.validate_provider_configuration(provider_config)
+        return provider_config
+
     def get_valid_access_token(self, provider, profile):
         """Check if the authentication is valid for the given provider and profile and return the access token.
         If the token exists but is expired, try and refresh it.
@@ -64,24 +72,24 @@ class SolidClient:
         - TokenRefreshFailed: If the token refresh fails
         """
         client_id, auth = self._client_id_and_auth(provider)
-        configuration_token = self.backend.get_configuration_token(provider, profile, client_id)
-        if configuration_token is None:
+        token_response = self.backend.get_token_response(provider, profile, client_id)
+        if token_response is None:
             raise NoSuchAuthenticationError(f"No authentication found for {profile} and {provider}")
 
-        client_id = configuration_token.client_id
-        if configuration_token.has_expired():
+        client_id = token_response.client_id
+        if token_response.has_expired():
             logger.debug(f"Token for {profile} has expired, refreshing")
 
-            refresh_token = configuration_token.data["refresh_token"]
+            refresh_token = token_response.data["refresh_token"]
             keypair = solid.load_key(self.backend.get_relying_party_keys())
-            provider_info = self.backend.get_resource_server_configuration(provider)
+            provider_info = self._get_valid_provider_configuration(provider)
 
-            status, resp = solid.refresh_auth_token(keypair, provider_info, client_id, configuration_token, auth)
+            status, resp = solid.refresh_auth_token(keypair, provider_info, client_id, token_response, auth)
             if status:
                 if "refresh_token" not in resp:
                     resp.update({"refresh_token": refresh_token})
                 access_token = resp["access_token"]
-                self.backend.update_configuration_token(provider, profile, client_id, resp)
+                self.backend.update_token_response(provider, profile, client_id, resp)
                 logger.debug("... refreshed")
             else:
                 logger.debug("... refresh failed")
@@ -90,7 +98,7 @@ class SolidClient:
                     message = resp["message"]
                 raise TokenRefreshFailed(message)
         else:
-            access_token = configuration_token.data["access_token"]
+            access_token = token_response.data["access_token"]
 
         return access_token
 
@@ -125,28 +133,31 @@ class SolidClient:
 
         provider_config = self.backend.get_resource_server_configuration(provider)
         provider_jwks = self.backend.get_resource_server_keys(provider)
-        if provider_config and provider_jwks:
-            log_messages.append(f"Configuration for {provider} already exists, skipping setup")
-            logger.debug(f"Configuration for {provider} already exists, skipping")
+        had_complete_cache = provider_config is not None and provider_jwks is not None
+        if provider_config is not None:
+            try:
+                solid.validate_provider_configuration(provider_config)
+            except solid.ProviderConfigurationError:
+                provider_config = solid.get_openid_configuration(provider)
+                solid.validate_provider_configuration(provider_config)
+                log_messages.append("Refreshed cached provider configuration")
         else:
             provider_config = solid.get_openid_configuration(provider)
-            # Get the canonical provider url from the openid configuration (e.g. https://solidcommunity.net vs https://solidcommunity.net/)
+            solid.validate_provider_configuration(provider_config)
             provider = provider_config.get("issuer", provider)
             self.backend.save_resource_server_configuration(provider, provider_config)
 
+        if provider_jwks is None:
             keys = solid.load_op_jwks(provider_config)
             self.backend.save_resource_server_keys(provider, keys)
 
+        if had_complete_cache:
+            log_messages.append(f"Configuration for {provider} already exists, skipping setup")
+            logger.debug(f"Configuration for {provider} already exists, skipping")
+        else:
             log_messages.append("Got configuration and jwks for provider")
 
         if self.client_id_document_url is not None:
-            # Check if the provider supports client ID document registration
-            if not solid.op_supports_client_id_document_registration(provider_config):
-                raise ClientIDDocumentRegistrationNotSupportedError(
-                    f"Provider {provider} does not support client ID document registration. "
-                    f"The provider must support the 'webid' scope and either have no registration endpoint "
-                    f"auth methods or support the 'none' auth method."
-                )
             client_id = self.client_id_document_url
             log_messages.append(f"Using a client id document: {client_id}")
             log_messages.append("Not performing dynamic registration, will use client_id as a URL")
@@ -211,7 +222,7 @@ class SolidClient:
             provider = backend_state["issuer"]
         self.backend.delete_state_data(state)
 
-        provider_config = self.backend.get_resource_server_configuration(provider)
+        provider_config = self._get_valid_provider_configuration(provider)
 
         client_id, auth = self._client_id_and_auth(provider)
 
@@ -246,16 +257,8 @@ class SolidClient:
                     logger.debug("ID token validation failed", exc_info=e)
                     return False, {"error": "invalid_token", "error_description": str(e)}
 
-                if "webid" in claims:
-                    # The user's web id should be in the 'webid' key, but this doesn't always exist
-                    # (used to be 'sub'). Node Solid Server still uses sub, but other services put a
-                    # different value in this field
-                    webid = claims["webid"]
-                else:
-                    webid = claims["sub"]
                 issuer = claims["iss"]
-                sub = claims["sub"]
-                self.backend.save_configuration_token(issuer, webid, sub, client_id, resp)
+                self.backend.save_token_response(issuer, claims["webid"], client_id, resp)
 
                 return True, resp
 
