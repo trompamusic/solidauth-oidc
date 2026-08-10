@@ -5,8 +5,9 @@ from sqlalchemy import JSON, create_engine, inspect, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
-from solidauth import db
+from solidauth import db, model
 from solidauth.backend.db_backend import DBBackend
+from solidauth.client import NoSuchAuthenticationError, SolidClient
 
 
 class TestDBBackend:
@@ -59,7 +60,9 @@ class TestDBBackend:
             {"token": "data"},
         )
 
-        result = db_backend.get_configuration_token("https://issuer.example", "profile", True)
+        result = db_backend.get_configuration_token(
+            "https://issuer.example", "profile", "https://client.example/solid-oidc.jsonld"
+        )
 
         assert result is not None
         assert result.issuer == "https://issuer.example"
@@ -68,6 +71,65 @@ class TestDBBackend:
         assert result.client_id == "https://client.example/solid-oidc.jsonld"
         assert result.data == {"token": "data"}
         assert result.client_registration is None
+
+    def test_get_and_delete_configuration_token_use_exact_client_id(self, db_backend, session):
+        db_backend.save_client_registration(
+            "https://issuer.example", {"client_id": "dynamic-client", "client_secret": "secret"}
+        )
+        db_backend.save_configuration_token(
+            "https://issuer.example", "profile", "sub", "dynamic-client", {"token": "dynamic"}
+        )
+        document_client = "https://client.example/id.jsonld"
+        db_backend.save_configuration_token(
+            "https://issuer.example", "profile", "sub", document_client, {"token": "document"}
+        )
+
+        result = db_backend.get_configuration_token("https://issuer.example", "profile", document_client)
+        assert result.data == {"token": "document"}
+
+        db_backend.delete_configuration_token("https://issuer.example", "profile", document_client)
+        remaining = session.scalar(select(db.ConfigurationToken))
+        assert remaining.client_id == "dynamic-client"
+
+    def test_multiple_document_clients_select_their_own_tokens(self, db_backend, monkeypatch):
+        monkeypatch.setattr(model.ConfigurationToken, "has_expired", lambda self: False)
+        first_id = "https://client.example/first.jsonld"
+        second_id = "https://client.example/second.jsonld"
+        for client_id, token in [(first_id, "first"), (second_id, "second")]:
+            db_backend.save_configuration_token(
+                "https://issuer.example", "profile", "sub", client_id, {"access_token": token, "expires_in": 3600}
+            )
+
+        assert SolidClient(db_backend, first_id).get_valid_access_token("https://issuer.example", "profile") == "first"
+        assert (
+            SolidClient(db_backend, second_id).get_valid_access_token("https://issuer.example", "profile") == "second"
+        )
+        with pytest.raises(NoSuchAuthenticationError):
+            SolidClient(db_backend, "https://client.example/third.jsonld").get_valid_access_token(
+                "https://issuer.example", "profile"
+            )
+
+    def test_delete_client_id_document_tokens_preserves_dynamic_tokens(self, db_backend, session):
+        db_backend.save_client_registration(
+            "https://issuer.example",
+            {"client_id": "dynamic-client", "client_secret": "secret"},
+        )
+        db_backend.save_configuration_token(
+            "https://issuer.example", "profile1", "sub1", "dynamic-client", {"token": "dynamic"}
+        )
+        db_backend.save_configuration_token(
+            "https://issuer.example",
+            "profile2",
+            "sub2",
+            "https://client.example/id.jsonld",
+            {"token": "document"},
+        )
+
+        deleted = db_backend.delete_client_id_document_tokens()
+
+        assert deleted == 1
+        remaining = session.scalar(select(db.ConfigurationToken))
+        assert remaining.client_id == "dynamic-client"
 
     def test_get_configuration_tokens(self, db_backend):
         db_backend.save_configuration_token(

@@ -49,15 +49,19 @@ class SolidBackend(ABC):
         pass
 
     @abstractmethod
-    def get_configuration_token(self, issuer, profile, use_client_id_document) -> model.ConfigurationToken:
+    def get_configuration_token(self, issuer, profile, client_id) -> model.ConfigurationToken:
         pass
 
     @abstractmethod
-    def delete_configuration_token(self, issuer, profile, use_client_id_document):
+    def delete_configuration_token(self, issuer, profile, client_id):
         pass
 
     @abstractmethod
     def get_configuration_tokens(self):
+        pass
+
+    @abstractmethod
+    def delete_client_id_document_tokens(self):
         pass
 
     @abstractmethod

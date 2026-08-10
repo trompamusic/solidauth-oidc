@@ -161,18 +161,20 @@ def web_register():
     try:
         registration_request = get_sample_client_registration(base_url, [redirect_url])
         registration_request["client_name"] = "Solid-OIDC client id document app (dynamic registration)"
-        c = client.SolidClient(backend, use_client_id_document)
-        data = c.generate_authentication_url(webid, registration_request, redirect_url, client_id_document_url)
+        c = client.SolidClient(backend, client_id_document_url)
+        data = c.generate_authentication_url(webid, registration_request, redirect_url)
         provider = data["provider"]
         auth_url = data["auth_url"]
         log_messages = data["log_messages"]
 
         flask.session["provider"] = provider
         flask.session["use_client_id_document"] = use_client_id_document
-
         return flask.render_template("register.html", log_messages=log_messages, auth_url=auth_url)
 
-    except client.NoProviderError as e:
+    except (
+        client.NoProviderError,
+        client.ClientIDDocumentRegistrationNotSupportedError,
+    ) as e:
         return flask.render_template("register.html", log_messages=[str(e)])
 
 
@@ -191,16 +193,14 @@ def web_redirect():
 
     redirect_uri = current_app.config["REDIRECT_URL"]
     base_url = current_app.config["BASE_URL"]
-    default_use_client_id_document = current_app.config["USE_CLIENT_ID_DOCUMENT"]
-    use_client_id_document = flask.session.get("use_client_id_document", default_use_client_id_document)
-    if use_client_id_document:
+    if flask.session.get("use_client_id_document", current_app.config["USE_CLIENT_ID_DOCUMENT"]):
         client_id_document_url = base_url + url_for("register.client_id_url", suffix=CLIENT_ID_DOCUMENT_SUFFIX)
     else:
         client_id_document_url = None
 
     try:
-        cl = client.SolidClient(backend, use_client_id_document)
-        success, data = cl.authentication_callback(auth_code, state, provider, redirect_uri, client_id_document_url)
+        cl = client.SolidClient(backend, client_id_document_url)
+        success, data = cl.authentication_callback(auth_code, state, provider, redirect_uri)
     except client.BadClientIdError as e:
         error_message = f"Client registration error: {e!s}"
         return flask.render_template("error.html", error_message=error_message)

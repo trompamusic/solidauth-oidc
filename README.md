@@ -109,12 +109,17 @@ backend = DBBackend(session)
 if not backend.get_relying_party_keys():
     backend.save_relying_party_keys(solid.generate_keys())
 
-sc = client.SolidClient(backend, use_client_id_document=True)
+sc = client.SolidClient(backend, client_id_document_url="https://app.example/solid-oidc.jsonld")
 ```
 
 The application should handle the SQLAlchemy engine and session lifecycle.
 
-Keep the value of `use_client_id_document` consistent throughout the app.
+Pass `client_id_document_url=None` (the default) for dynamic registration. Pass the application's exact Client ID
+Document URL to use document mode.
+
+When using a Client ID Document, `SolidClient` selects authentication tokens by provider, WebID, and the configured
+`client_id_document_url`. This allows tokens for multiple Client ID Documents to coexist for the same user and
+provider. Each provider supports only one dynamically registered client.
 
 ## Set a user agent
 
@@ -139,7 +144,7 @@ authorization URL.
 
 ```py
 def generate_authentication_url(
-    self, webid_or_provider, registration_request, redirect_url, client_id_document_url=None
+    self, webid_or_provider, registration_request, redirect_url
 ):
 ```
 
@@ -150,11 +155,9 @@ Arguments:
   document or when a dynamic registration for the provider is already stored.
 - `redirect_url`: Where the provider should redirect the user after authorization. Use the same value in
   `authentication_callback`.
-- `client_id_document_url`: The URL of the client ID document. Use `None` to use dynamic registration.
-
-With `client_id_document_url=None`, the method reuses a stored dynamic registration or creates one using
-`registration_request`. Dynamic registration provides a client ID and secret. A client ID document instead uses its
-URL as the client ID and has no client secret.
+The constructor's `client_id_document_url` selects the registration mode. With `None`, the method reuses a stored
+dynamic registration or creates one using `registration_request`. Dynamic registration provides a client ID and
+secret. A client ID document instead uses its configured URL as the exact client ID and has no client secret.
 
 If you want to use Client ID Documents then you need to provide a public endpoint which serves the
 document with a `Content-Type: application/ld+json` header. See `soliddemo.webserver.client_id_url()`
@@ -172,7 +175,7 @@ authorization code for tokens.
 
 ```py
 def authentication_callback(
-    self, auth_code, state, provider, redirect_uri, client_id_document_url=None
+    self, auth_code, state, provider, redirect_uri
 ):
 ```
 
@@ -184,9 +187,6 @@ Arguments:
   `None` to use the provider that `generate_authentication_url` stored with the state.
 - `redirect_uri`: The URL of this callback endpoint. It must be the same value passed to
   `generate_authentication_url`.
-- `client_id_document_url`: The exact client ID document URL passed to `generate_authentication_url`. Leave it as
-  `None` when using dynamic registration.
-
 The method returns `(True, token_response)` and stores the tokens on success. Handled token-exchange and validation
 failures return `(False, error_response)`; configuration and network failures may raise exceptions. State is consumed
 before the exchange, so start a new authentication flow after any failure.
@@ -286,6 +286,11 @@ Create an admin user (this is completely separate from solid users)
 Visit the admin at http://localhost:5000/admin
 
 ### Database cleanup
+
+In Flask debug mode, the demo can remove every document-mode token before intentionally changing its Client ID
+Document URL. All affected users must then reauthenticate:
+
+    uv run flask cli clear-client-id-document-tokens
 
 To remove auth details for a specific user on a specific solid provider
 

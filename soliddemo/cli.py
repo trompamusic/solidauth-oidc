@@ -24,6 +24,17 @@ def get_backend() -> SolidBackend:
     return DBBackend(extensions.db.session)
 
 
+def get_client_id_document_url(use_client_id_document):
+    if not use_client_id_document:
+        return None
+    base_url = current_app.config["BASE_URL"]
+    return base_url + url_for("register.client_id_url", suffix=CLIENT_ID_DOCUMENT_SUFFIX)
+
+
+def make_solid_client(backend, use_client_id_document):
+    return client.SolidClient(backend, get_client_id_document_url(use_client_id_document))
+
+
 @cli_bp.cli.command()
 def create_key():
     """Step 1, Create a local key for use by the service"""
@@ -33,6 +44,21 @@ def create_key():
         return
     keys = solid.generate_keys()
     get_backend().save_relying_party_keys(keys)
+
+
+@cli_bp.cli.command("clear-client-id-document-tokens")
+@click.option("--yes", is_flag=True, help="Skip the destructive confirmation prompt")
+def clear_client_id_document_tokens(yes):
+    """Development-only: clear document-client tokens before changing its URL."""
+    if not current_app.debug:
+        raise click.UsageError("This cleanup command is available only when Flask debug mode is enabled")
+    if not yes:
+        click.confirm(
+            "Delete every Client ID Document token? All affected users must reauthenticate",
+            abort=True,
+        )
+    deleted = get_backend().delete_client_id_document_tokens()
+    click.echo(f"Deleted {deleted} Client ID Document token(s)")
 
 
 @cli_bp.cli.command("get-provider-configuration-from-profile")
@@ -128,8 +154,7 @@ def register(provider, use_client_id_document):
         # https://github.com/solid/solid-oidc/issues/78
         # If we want to use this, then there is no "registration" step, we just use the URL as the client_id
         # at the auth request step.
-        base_url = current_app.config["BASE_URL"]
-        client_id = base_url + url_for("register.client_id_url", suffix=CLIENT_ID_DOCUMENT_SUFFIX)
+        client_id = make_solid_client(get_backend(), True).client_id_document_url
         print("App config requests what we use a client ID document, not dynamic registration")
         print("   (--use-client-id-document flag is set)")
         print("as a result, registration doesn't exist. Move directly to auth request")
@@ -159,15 +184,11 @@ def auth_request(profileurl, use_client_id_document):
     """
     provider = solid.lookup_provider_from_profile(profileurl)
 
-    base_url = current_app.config["BASE_URL"]
-
     provider_configuration = get_backend().get_resource_server_configuration(provider)
 
     if use_client_id_document:
         print("Using client_id as URL for auth request")
-        base_url = current_app.config["BASE_URL"]
-        url = f"/client/solid-oidc-client{CLIENT_ID_DOCUMENT_SUFFIX}.jsonld"
-        client_id = base_url + url
+        client_id = make_solid_client(get_backend(), True).client_id_document_url
     else:
         print("Using client from dynamic registration for auth request")
         client_registration = get_backend().get_client_registration(provider)
@@ -209,13 +230,11 @@ def exchange_auth(code, state, provider, use_client_id_document):
 
     backend = get_backend()
     redirect_uri = current_app.config["REDIRECT_URL"]
-    c = client.SolidClient(backend, use_client_id_document)
+    c = make_solid_client(backend, use_client_id_document)
 
     if use_client_id_document:
         auth = None
-        base_url = current_app.config["BASE_URL"]
-        url = f"/client/solid-oidc-client{CLIENT_ID_DOCUMENT_SUFFIX}.jsonld"
-        client_id = base_url + url
+        client_id = c.client_id_document_url
     else:
         client_id, client_secret = c.get_client_id_and_secret_for_provider(provider)
         auth = (client_id, client_secret)
@@ -327,7 +346,7 @@ def refresh(profile, use_client_id_document):
     provider = solid.lookup_provider_from_profile(profile)
     backend = get_backend()
 
-    c = client.SolidClient(backend, use_client_id_document)
+    c = make_solid_client(backend, use_client_id_document)
     keypair = solid.load_key(backend.get_relying_party_keys())
     provider_info = backend.get_resource_server_configuration(provider)
 
@@ -338,7 +357,11 @@ def refresh(profile, use_client_id_document):
         client_id, client_secret = c.get_client_id_and_secret_for_provider(provider)
         auth = (client_id, client_secret)
 
-    configuration_token = backend.get_configuration_token(provider, profile, use_client_id_document)
+    if c.client_id_document_url is not None:
+        client_id = c.client_id_document_url
+    else:
+        client_id = c.get_client_id_and_secret_for_provider(provider)[0]
+    configuration_token = backend.get_configuration_token(provider, profile, client_id)
     if not configuration_token:
         print("No configuration token found, authenticate with `auth-request` and `exchange-auth` first")
         return
@@ -414,7 +437,7 @@ def get_storage(profile):
 def add_file(profile, directory, name, contents, use_client_id_document):
     """Add a file to a directory in the Solid pod"""
     print(f"Adding file to directory: {directory}/{name}")
-    c = client.SolidClient(get_backend(), use_client_id_document)
+    c = make_solid_client(get_backend(), use_client_id_document)
 
     provider = solid.lookup_provider_from_profile(profile)
     if not provider:
@@ -447,7 +470,7 @@ def delete_file(profile, directory, name, use_client_id_document):
     """Delete a file from a directory in the Solid pod"""
     print(f"Deleting file: {directory}/{name}")
 
-    c = client.SolidClient(get_backend(), use_client_id_document)
+    c = make_solid_client(get_backend(), use_client_id_document)
 
     provider = solid.lookup_provider_from_profile(profile)
     if not provider:
@@ -507,7 +530,7 @@ def list_container(profile, directory, use_client_id_document):
 
 
 def do_request(profile, directory, name=None, use_client_id_document=False, extra_headers=None):
-    c = client.SolidClient(get_backend(), use_client_id_document)
+    c = make_solid_client(get_backend(), use_client_id_document)
 
     provider = solid.lookup_provider_from_profile(profile)
     if not provider:

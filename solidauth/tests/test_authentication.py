@@ -5,7 +5,7 @@ import jwcrypto.jwk
 import jwcrypto.jwt
 import pytest
 
-from solidauth.client import ClientIDDocumentRegistrationNotSupportedError, SolidClient
+from solidauth.client import ClientIDDocumentRegistrationNotSupportedError, NoSuchAuthenticationError, SolidClient
 from solidauth.solid import IDTokenValidationError, get_jwt_kid, select_jwk_by_kid, validate_id_token_claims
 
 
@@ -319,12 +319,40 @@ class TestClientIDDocumentRegistration:
         with pytest.raises(
             ClientIDDocumentRegistrationNotSupportedError, match="does not support client ID document registration"
         ):
-            SolidClient(backend, use_client_id_document=True).generate_authentication_url(
-                "https://issuer.example",
-                {},
-                "https://redirect.example",
-                "https://base.example",
+            SolidClient(backend, "https://base.example").generate_authentication_url(
+                "https://issuer.example", {}, "https://redirect.example"
             )
+
+    def test_constructor_rejects_boolean_client_identity(self):
+        with pytest.raises(TypeError, match="string or None"):
+            SolidClient(Mock(), True)
+
+    def test_document_client_uses_exact_url_for_token_lookup(self):
+        backend = Mock()
+        backend.get_configuration_token.return_value = None
+        client_id = "https://client.example/id.jsonld"
+
+        with pytest.raises(NoSuchAuthenticationError):
+            SolidClient(backend, client_id).get_valid_access_token(
+                "https://issuer.example", "https://pod.example/profile#me"
+            )
+
+        backend.get_client_registration.assert_not_called()
+        backend.get_configuration_token.assert_called_once_with(
+            "https://issuer.example", "https://pod.example/profile#me", client_id
+        )
+
+    def test_dynamic_client_uses_registered_exact_id_for_token_lookup(self):
+        backend = Mock()
+        backend.get_client_registration.return_value = {"client_id": "dynamic", "client_secret": "secret"}
+        backend.get_configuration_token.return_value = None
+
+        with pytest.raises(NoSuchAuthenticationError):
+            SolidClient(backend).get_valid_access_token("https://issuer.example", "https://pod.example/profile#me")
+
+        backend.get_configuration_token.assert_called_once_with(
+            "https://issuer.example", "https://pod.example/profile#me", "dynamic"
+        )
 
 
 class TestStateParameterSecurity:
@@ -350,9 +378,7 @@ class TestStateParameterSecurity:
             patch("solidauth.client.jwcrypto.jwt.JWT") as mock_jwt,
         ):
             mock_jwt.return_value.claims = '{"iss": "https://issuer.example", "sub": "sub", "webid": "webid"}'
-            SolidClient(backend, use_client_id_document=False).authentication_callback(
-                "auth_code", "state123", "https://issuer.example", "redirect"
-            )
+            SolidClient(backend).authentication_callback("auth_code", "state123", "https://issuer.example", "redirect")
 
         backend.delete_state_data.assert_called_once_with("state123")
 
@@ -379,8 +405,6 @@ class TestStateParameterSecurity:
             patch("solidauth.client.jwcrypto.jwt.JWT") as mock_jwt,
         ):
             mock_jwt.return_value.claims = '{"iss": "https://issuer.example", "sub": "sub", "webid": "webid"}'
-            SolidClient(backend, use_client_id_document=False).authentication_callback(
-                "auth_code", "state456", "https://issuer.example", "redirect"
-            )
+            SolidClient(backend).authentication_callback("auth_code", "state456", "https://issuer.example", "redirect")
 
         backend.delete_state_data.assert_called_once_with("state456")

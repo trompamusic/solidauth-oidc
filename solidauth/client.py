@@ -36,9 +36,19 @@ class ClientIDDocumentRegistrationNotSupportedError(Exception):
 
 
 class SolidClient:
-    def __init__(self, backend: SolidBackend, use_client_id_document: bool):
+    def __init__(self, backend: SolidBackend, client_id_document_url: str | None = None):
+        if isinstance(client_id_document_url, bool) or (
+            client_id_document_url is not None and not isinstance(client_id_document_url, str)
+        ):
+            raise TypeError("client_id_document_url must be a string or None")
         self.backend = backend
-        self.use_client_id_document = use_client_id_document
+        self.client_id_document_url = client_id_document_url
+
+    def _client_id_and_auth(self, provider):
+        if self.client_id_document_url is not None:
+            return self.client_id_document_url, None
+        client_id, client_secret = self.get_client_id_and_secret_for_provider(provider)
+        return client_id, (client_id, client_secret)
 
     def get_valid_access_token(self, provider, profile):
         """Check if the authentication is valid for the given provider and profile and return the access token.
@@ -53,7 +63,8 @@ class SolidClient:
         - NoSuchAuthenticationError: If there is no authentication for the given provider and profile
         - TokenRefreshFailed: If the token refresh fails
         """
-        configuration_token = self.backend.get_configuration_token(provider, profile, self.use_client_id_document)
+        client_id, auth = self._client_id_and_auth(provider)
+        configuration_token = self.backend.get_configuration_token(provider, profile, client_id)
         if configuration_token is None:
             raise NoSuchAuthenticationError(f"No authentication found for {profile} and {provider}")
 
@@ -64,13 +75,6 @@ class SolidClient:
             refresh_token = configuration_token.data["refresh_token"]
             keypair = solid.load_key(self.backend.get_relying_party_keys())
             provider_info = self.backend.get_resource_server_configuration(provider)
-
-            if self.use_client_id_document:
-                auth = None
-            else:
-                # TODO: This looks up registration data twice (above, and now)
-                client_id, client_secret = self.get_client_id_and_secret_for_provider(provider)
-                auth = (client_id, client_secret)
 
             status, resp = solid.refresh_auth_token(keypair, provider_info, client_id, configuration_token, auth)
             if status:
@@ -104,12 +108,7 @@ class SolidClient:
 
         return headers
 
-    def generate_authentication_url(
-        self, webid_or_provider, registration_request, redirect_url, client_id_document_url=None
-    ):
-        if client_id_document_url is None and self.use_client_id_document:
-            raise ValueError("client_id_document_url is required when use_client_id_document is True")
-
+    def generate_authentication_url(self, webid_or_provider, registration_request, redirect_url):
         log_messages = []
 
         if solid.is_webid(webid_or_provider):
@@ -140,7 +139,7 @@ class SolidClient:
 
             log_messages.append("Got configuration and jwks for provider")
 
-        if client_id_document_url:
+        if self.client_id_document_url is not None:
             # Check if the provider supports client ID document registration
             if not solid.op_supports_client_id_document_registration(provider_config):
                 raise ClientIDDocumentRegistrationNotSupportedError(
@@ -148,7 +147,7 @@ class SolidClient:
                     f"The provider must support the 'webid' scope and either have no registration endpoint "
                     f"auth methods or support the 'none' auth method."
                 )
-            client_id = client_id_document_url
+            client_id = self.client_id_document_url
             log_messages.append(f"Using a client id document: {client_id}")
             log_messages.append("Not performing dynamic registration, will use client_id as a URL")
         else:
@@ -197,7 +196,7 @@ class SolidClient:
 
         return client_id, client_secret
 
-    def authentication_callback(self, auth_code, state, provider, redirect_uri, client_id_document_url=None):
+    def authentication_callback(self, auth_code, state, provider, redirect_uri):
         backend_state = self.backend.get_state_data(state)
 
         if backend_state is None:
@@ -214,12 +213,7 @@ class SolidClient:
 
         provider_config = self.backend.get_resource_server_configuration(provider)
 
-        if client_id_document_url:
-            client_id = client_id_document_url
-            auth = None
-        else:
-            client_id, client_secret = self.get_client_id_and_secret_for_provider(provider)
-            auth = (client_id, client_secret)
+        client_id, auth = self._client_id_and_auth(provider)
 
         keypair = solid.load_key(self.backend.get_relying_party_keys())
         assert code_verifier is not None, f"state {state} not in backend?"

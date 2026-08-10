@@ -77,7 +77,9 @@ class DBBackend(SolidBackend):
             return
         else:
             # Look up the client registration to set the foreign key
-            client_registration = self.session.query(db.ClientRegistration).filter_by(client_id=client_id).first()
+            client_registration = (
+                self.session.query(db.ClientRegistration).filter_by(provider=issuer, client_id=client_id).one_or_none()
+            )
 
             ct = db.ConfigurationToken(
                 issuer=issuer,
@@ -102,22 +104,14 @@ class DBBackend(SolidBackend):
             self.session.add(ct)
             self.session.commit()
 
-    def get_configuration_token(self, issuer, profile, use_client_id_document):
-        """Get the Configuration Token (auth token) for a given issuer and profile.
-        There could be two Configuration Tokens for a single user:
-          - One with the client id created by dynamic registration (linked in the client_registration_id FK)
-          - One with the client id set to a client id document (a URL)
-        It's only possible to have a maximum of two Configuration Tokens for a issuer/profile combination, either
-        related to a single ClientRegistration, or a single client id.
-        """
+    def get_configuration_token(self, issuer, profile, client_id):
+        """Get the token for an exact issuer, profile, and client ID."""
         ct = (
             self.session.query(db.ConfigurationToken)
             .options(joinedload(db.ConfigurationToken.client_registration))
-            .where(db.ConfigurationToken.issuer == issuer, db.ConfigurationToken.profile == profile)
+            .filter_by(issuer=issuer, profile=profile, client_id=client_id)
+            .one_or_none()
         )
-        if use_client_id_document:
-            ct = ct.where(db.ConfigurationToken.client_registration_id.is_(None))
-        ct = ct.first()
 
         if ct:
             client_registration = None
@@ -139,16 +133,24 @@ class DBBackend(SolidBackend):
         else:
             return None
 
-    def delete_configuration_token(self, issuer, profile, use_client_id_document):
-        ct = self.session.query(db.ConfigurationToken).where(
-            db.ConfigurationToken.issuer == issuer, db.ConfigurationToken.profile == profile
+    def delete_configuration_token(self, issuer, profile, client_id):
+        ct = (
+            self.session.query(db.ConfigurationToken)
+            .filter_by(issuer=issuer, profile=profile, client_id=client_id)
+            .one_or_none()
         )
-        if use_client_id_document:
-            ct = ct.where(db.ConfigurationToken.client_registration_id.is_(None))
-        ct = ct.first()
         if ct:
             self.session.delete(ct)
             self.session.commit()
+
+    def delete_client_id_document_tokens(self):
+        deleted = (
+            self.session.query(db.ConfigurationToken)
+            .where(db.ConfigurationToken.client_registration_id.is_(None))
+            .delete(synchronize_session=False)
+        )
+        self.session.commit()
+        return deleted
 
     def get_configuration_tokens(self):
         cts = (
