@@ -195,11 +195,14 @@ Token responses are keyed by `(issuer, webid, client_id)`.
 
 ### 3.
 
-Use `SolidClient.get_bearer_for_user` to create the headers for an authenticated request. It refreshes an expired
-access token automatically.
+Use `SolidClient.request` or its `get`, `head`, `options`, `post`, `put`, `patch`, and `delete`
+methods for authenticated requests. These methods resolve the access token once before
+sending, refreshing it if expired. Retries reuse that token and generate a fresh DPoP proof;
+they do not refresh again if the token expires while waiting.
+These methods will automatically retry in the case that they are limited, see below.
 
 ```py
-def get_bearer_for_user(self, provider, profile, url, method):
+sc.request(method, provider, profile, url, headers=None, **kwargs)
 ```
 
 Arguments:
@@ -209,19 +212,43 @@ Arguments:
 - `url`: The exact URL of the request.
 - `method`: The exact HTTP method of the request.
 
-The URL and method are embedded in the DPoP proof and must match request you make. The method raises
-`NoSuchAuthenticationError` if it has no authentication for this user, and `TokenRefreshFailed` when an expired
-token cannot be refreshed.
+The URL and method are embedded in the DPoP proof. You cannot provide alternative Authorization or DPoP headers.
+The method raises `NoSuchAuthenticationError` if it has no authentication for this user, and `TokenRefreshFailed` when an expired
+token cannot be refreshed. `TokenRefreshRateLimited` is a separate temporary failure:
+retain stored credentials and retry later, using its `retry_after` delay when available.
 
 ```py
-import requests
-
 provider = "https://solidcommunity.net/"
 profile = "https://username.solidcommunity.net/profile/card#me"
 container = "https://username.solidcommunity.net/location/"
-headers = sc.get_bearer_for_user(provider, profile, container, "OPTIONS")
-r = requests.options(container, headers=headers)
+r = sc.options(provider, profile, container)
+r.raise_for_status()
 ```
+
+#### Rate limiting
+
+The HTTP methods live on `httpclient.HttpClient`. Construct it with a keypair to generate
+DPoP proofs internally on every attempt, or without a keypair for plain requests:
+
+```py
+http = httpclient.HttpClient(keypair)
+r = http.get(url, headers={"Authorization": "DPoP " + access_token})
+```
+
+`headers` is always a dictionary. Rate-limit configuration and budgets are shared by
+all HTTP clients in the process.
+
+If a request receives a 429 status, it retries up to 3 times using the `Retry-After`
+header. Missing or malformed headers return the 429 response without retrying.
+Delays above 60 seconds stop retries;
+the shared host pause is capped at 60 seconds.
+
+Proactive limiting is disabled by default. You can enforce a client-driven rate limit by calling `httpclient.set_default_rate_limit(limit, period)`
+or `httpclient.set_rate_limit("solidcommunity.net", limit, period)` for all requests
+to a host suffix, sharing its budget across matching subdomains. The longest matching
+suffix takes precedence.
+
+`reset_rate_limits()` clears any limits.
 
 
 # Solid-OICD Notes

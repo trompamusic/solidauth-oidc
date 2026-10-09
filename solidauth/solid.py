@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import logging
+import secrets
 import time
 import urllib.parse
 
@@ -18,9 +19,19 @@ from oic.utils.authn.client import CLIENT_AUTHN_METHOD
 from oic.utils.settings import OicClientSettings
 
 from solidauth import httpclient
-from solidauth.dpop import make_random_string, make_token_for
 
 logger = logging.getLogger(__name__)
+
+
+class TokenRefreshRateLimited(Exception):
+    """Temporary token refresh rejection; stored credentials must be retained."""
+
+    def __init__(self, retry_after: float | None):
+        self.retry_after = retry_after
+        message = "Token refresh rate limited"
+        if retry_after is not None:
+            message += f"; retry after {retry_after:g}s"
+        super().__init__(message)
 
 
 class IDTokenValidationError(Exception):
@@ -64,7 +75,7 @@ def fetch_graph(url: str) -> rdflib.Graph:
         RdfParseError: if the document could not be parsed as RDF
     """
     try:
-        r = httpclient.request("GET", url, headers={"Accept": RDF_ACCEPT})
+        r = httpclient.HttpClient().request("GET", url, headers={"Accept": RDF_ACCEPT})
         r.raise_for_status()
     except requests.exceptions.RequestException as exc:
         raise RdfTransportError(f"Could not fetch {url}: {exc}") from exc
@@ -91,7 +102,7 @@ def lookup_provider_from_profile(profile_url: str) -> str | None:
 
     # Try OPTIONS + Link header first, but fall back to GET if it fails or is missing
     try:
-        r = httpclient.request("OPTIONS", profile_url)
+        r = httpclient.HttpClient().request("OPTIONS", profile_url)
         r.raise_for_status()
     except requests.exceptions.RequestException as exc:
         logger.debug("OPTIONS probe failed for %s, falling back to card GET: %s", profile_url, exc)
@@ -138,7 +149,7 @@ def get_openid_configuration(op_url):
     else:
         url = op_url + "/" + path
 
-    r = httpclient.request("GET", url)
+    r = httpclient.HttpClient().request("GET", url)
     r.raise_for_status()
     return r.json()
 
@@ -151,7 +162,7 @@ def load_op_jwks(op_config):
     """
     if "jwks_uri" not in op_config:
         raise ValueError("Cannot find 'jwks_uri'")
-    r = httpclient.request("GET", op_config["jwks_uri"])
+    r = httpclient.HttpClient().request("GET", op_config["jwks_uri"])
     r.raise_for_status()
     return r.json()
 
@@ -335,13 +346,14 @@ def dynamic_registration(registration_request, op_config):
             client_authn_method=CLIENT_AUTHN_METHOD,
             settings=OicClientSettings(requests_session=session),
         )
+        httpclient.acquire(op_config["registration_endpoint"])
         registration_response = client.register(op_config["registration_endpoint"], **registration_request)
     logger.debug("Registration response: %s", registration_response)
     return registration_response.to_dict()
 
 
 def make_verifier_challenge():
-    code_verifier = make_random_string()
+    code_verifier = secrets.token_urlsafe(32)
 
     code_challenge = hashlib.sha256(code_verifier.encode("utf-8")).digest()
     code_challenge = base64.urlsafe_b64encode(code_challenge).decode("utf-8")
@@ -380,10 +392,10 @@ def validate_auth_callback(keypair, code_verifier, auth_code, provider_info, cli
     print(f"{redirect_uri=}")
     print(f"{auth=}")
     print(f"{provider_info['token_endpoint']=}")
-    print(f"{make_token_for(keypair, provider_info['token_endpoint'], 'POST')=}")
+    print(f"{httpclient.make_dpop_proof(keypair, provider_info['token_endpoint'], 'POST')=}")
 
     # Exchange auth code for access token
-    resp = httpclient.request(
+    resp = httpclient.HttpClient(keypair).request(
         "POST",
         provider_info["token_endpoint"],
         data={
@@ -393,7 +405,6 @@ def validate_auth_callback(keypair, code_verifier, auth_code, provider_info, cli
             "code": auth_code,
             "code_verifier": code_verifier,
         },
-        headers={"DPoP": make_token_for(keypair, provider_info["token_endpoint"], "POST")},
         # This is `client_secret_basic` Client authentication method:https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication
         # and is one of the options reported by the RS in token_endpoint_auth_methods_supported
         auth=auth,
@@ -418,20 +429,21 @@ def refresh_auth_token(keypair, provider_info, client_id, token_response, auth=N
         "refresh_token": refresh_token,
         "client_id": client_id,
     }
-    resp = httpclient.request(
+    resp = httpclient.HttpClient(keypair).request(
         "POST",
         provider_info["token_endpoint"],
         data=data,
-        headers={"DPoP": make_token_for(keypair, provider_info["token_endpoint"], "POST")},
         auth=auth,
         allow_redirects=False,
     )
     print(f"url: {provider_info['token_endpoint']}")
-    print(f"headers: {make_token_for(keypair, provider_info['token_endpoint'], 'POST')}")
+    print(f"headers: {httpclient.make_dpop_proof(keypair, provider_info['token_endpoint'], 'POST')}")
     print(f"data: {data}")
     print(f"auth: {auth}")
     print(f"allow_redirects: {False}")
     print(f"timeout: {10}")
+    if resp.status_code == 429:
+        raise TokenRefreshRateLimited(httpclient.retry_after_seconds(resp))
     try:
         resp.raise_for_status()
         result = resp.json()

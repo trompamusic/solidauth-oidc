@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import secrets
 import urllib.parse
 
 import click
@@ -12,7 +13,6 @@ from flask import Blueprint, current_app, url_for
 from solidauth import client, httpclient, solid
 from solidauth.backend import SolidBackend
 from solidauth.backend.db_backend import DBBackend
-from solidauth.dpop import make_random_string
 from soliddemo import extensions, get_sample_client_registration
 from soliddemo.webserver import CLIENT_ID_DOCUMENT_SUFFIX
 
@@ -207,7 +207,7 @@ def auth_request(profileurl, use_client_id_document):
     print(f"Client ID is {client_id}")
 
     code_verifier, code_challenge = solid.make_verifier_challenge()
-    state = make_random_string()
+    state = secrets.token_urlsafe(32)
 
     assert get_backend().get_state_data(state) is None
     get_backend().set_state_data(state, code_verifier)
@@ -368,7 +368,11 @@ def refresh(profile, use_client_id_document):
         print("Token response has not expired, skipping refresh")
         return
 
-    status, resp = solid.refresh_auth_token(keypair, provider_info, client_id, token_response, auth)
+    try:
+        status, resp = solid.refresh_auth_token(keypair, provider_info, client_id, token_response, auth)
+    except client.TokenRefreshRateLimited as exc:
+        print(str(exc))
+        return
     print(f"{status=}")
     print(resp)
 
@@ -383,7 +387,7 @@ def get_uri_jsonld(uri, headers=None):
     if not headers:
         headers = {}
     headers.update({"Accept": "application/ld+json"})
-    r = httpclient.request("GET", uri, headers=headers)
+    r = httpclient.HttpClient().get(uri, headers=headers)
     r.raise_for_status()
     logger.debug("Get json-ld from %s", uri)
     logger.debug("json-ld headers: %s", r.headers)
@@ -447,12 +451,11 @@ def add_file(profile, directory, name, contents, use_client_id_document):
         return
 
     file_path = os.path.join(storage, os.path.normpath(os.path.join(directory, name)))
-    headers = c.get_bearer_for_user(provider, profile, file_path, "PUT")
-    headers.update({"Content-Type": "text/plain"})
+    headers = {"Content-Type": "text/plain"}
     print(f"Headers: {headers}")
     print(f"File path: {file_path}")
     print(f"Contents: {contents}")
-    r = httpclient.request("PUT", file_path, data=contents, headers=headers)
+    r = c.put(provider, profile, file_path, data=contents, headers=headers)
     if r.status_code == 201:
         print("Successfully created")
     else:
@@ -480,8 +483,7 @@ def delete_file(profile, directory, name, use_client_id_document):
         return
 
     file_path = os.path.join(storage, os.path.normpath(os.path.join(directory, name)))
-    headers = c.get_bearer_for_user(provider, profile, file_path, "DELETE")
-    r = httpclient.request("DELETE", file_path, headers=headers)
+    r = c.delete(provider, profile, file_path)
     if r.status_code == 205:
         print("Successfully deleted")
     else:
@@ -544,8 +546,4 @@ def do_request(profile, directory, name=None, use_client_id_document=False, extr
     else:
         file_path = os.path.join(storage, os.path.normpath(directory))
 
-    headers = c.get_bearer_for_user(provider, profile, file_path, "GET")
-    if extra_headers:
-        headers.update(extra_headers)
-
-    return httpclient.request("GET", file_path, headers=headers)
+    return c.get(provider, profile, file_path, headers=extra_headers)

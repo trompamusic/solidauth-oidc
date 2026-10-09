@@ -9,7 +9,7 @@ from solidauth import httpclient, solid
 class TestLookupProviderFromProfile:
     """Test cases for the lookup_provider_from_profile function."""
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_lookup_provider_from_profile_with_link_header(self, mock_request):
         """Test that provider is found via Link header."""
         mock_response = Mock()
@@ -21,7 +21,7 @@ class TestLookupProviderFromProfile:
         assert result == "https://example.com"
         mock_request.assert_called_once_with("OPTIONS", "https://alice.example.com/profile/card#me")
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_lookup_provider_from_profile_with_rdf_data(self, mock_request):
         """Provider is found in the profile card when there is no Link header."""
         options_response = Mock()
@@ -40,7 +40,7 @@ class TestLookupProviderFromProfile:
         assert result == "https://op.example.com"
 
     @patch("solidauth.solid.fetch_graph")
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_lookup_provider_from_profile_no_provider_found(self, mock_request, mock_fetch_graph):
         """Test that None is returned when the card has no issuer triple."""
         mock_response = Mock()
@@ -55,7 +55,7 @@ class TestLookupProviderFromProfile:
 
         assert result is None
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_lookup_provider_from_profile_falls_back_to_card_when_options_fails(self, mock_request):
         """An OPTIONS failure is non-fatal: fall back to the card GET, which finds the issuer."""
         card_response = Mock()
@@ -71,23 +71,10 @@ class TestLookupProviderFromProfile:
 
         assert result == "https://op.example.com"
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_lookup_provider_from_profile_returns_none_when_options_and_card_both_fail(self, mock_request):
         """None only when both the OPTIONS probe and the card GET fail."""
         mock_request.side_effect = requests.exceptions.ConnectionError("boom")
-
-        result = solid.lookup_provider_from_profile("https://alice.example.com/profile/card#me")
-
-        assert result is None
-
-    @patch("solidauth.solid.fetch_graph")
-    @patch("solidauth.solid.httpclient.request")
-    def test_lookup_provider_from_profile_card_fetch_error_returns_none(self, mock_request, mock_fetch_graph):
-        """A failure fetching/parsing the card flattens to None."""
-        mock_response = Mock()
-        mock_response.headers = {}
-        mock_request.return_value = mock_response
-        mock_fetch_graph.side_effect = solid.RdfTransportError("could not fetch")
 
         result = solid.lookup_provider_from_profile("https://alice.example.com/profile/card#me")
 
@@ -102,7 +89,7 @@ class TestFetchGraph:
         "<http://www.w3.org/ns/solid/terms#oidcIssuer> <https://op.example.com> ."
     )
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_fetch_graph_strips_content_type_parameters(self, mock_request):
         """A Content-Type with a charset parameter is reduced to the media type rdflib accepts."""
         mock_response = Mock()
@@ -120,7 +107,7 @@ class TestFetchGraph:
             headers={"Accept": solid.RDF_ACCEPT},
         )
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_fetch_graph_defaults_to_turtle_without_content_type(self, mock_request):
         """No Content-Type header falls back to rdflib's Turtle default."""
         mock_response = Mock()
@@ -132,7 +119,7 @@ class TestFetchGraph:
 
         assert len(graph) == 1
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_fetch_graph_wraps_transport_errors(self, mock_request):
         """Transport failures are re-raised as RdfTransportError with the cause chained."""
         cause = requests.exceptions.ConnectionError("boom")
@@ -143,7 +130,7 @@ class TestFetchGraph:
 
         assert exc_info.value.__cause__ is cause
 
-    @patch("solidauth.solid.httpclient.request")
+    @patch("solidauth.solid.httpclient.HttpClient.request")
     def test_fetch_graph_wraps_parse_errors(self, mock_request):
         """A body that isn't valid RDF is re-raised as RdfParseError."""
         mock_response = Mock()

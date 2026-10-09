@@ -1,12 +1,14 @@
 import json
 import logging
+import secrets
 
 import jwcrypto.jwk
 import jwcrypto.jwt
+from requests.structures import CaseInsensitiveDict
 
-from solidauth import dpop, solid
+from solidauth import httpclient, solid
 from solidauth.backend import SolidBackend
-from solidauth.dpop import make_token_for
+from solidauth.solid import TokenRefreshRateLimited  # noqa: F401 - public client exception
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,17 @@ class SolidClient:
             raise TypeError("client_id_document_url must be a string or None")
         self.backend = backend
         self.client_id_document_url = client_id_document_url
+        self._http_client: httpclient.HttpClient | None = None
+
+    @property
+    def http_client(self) -> httpclient.HttpClient:
+        # Create an HttpClient on first use
+        if self._http_client is None:
+            keypair = solid.load_key(self.backend.get_relying_party_keys())
+            # Preserve the existing key metadata behavior.
+            keypair["alg"] = "RS256"
+            self._http_client = httpclient.HttpClient(keypair)
+        return self._http_client
 
     def _client_id_and_auth(self, provider):
         if self.client_id_document_url is not None:
@@ -102,19 +115,36 @@ class SolidClient:
 
         return access_token
 
-    def get_bearer_for_user(self, provider, profile, url, method):
-        """Given a solid provider, and a user vcard, get the bearer token needed
-        to write to this provider as the user."""
-
+    def request(self, method, provider, profile, url, *, headers=None, **kwargs):
+        """Resolve the access token once, then send with a fresh proof on each attempt."""
+        extra = CaseInsensitiveDict(headers or {})
+        if "Authorization" in extra or "DPoP" in extra:
+            raise ValueError("SolidClient owns Authorization and DPoP headers")
         access_token = self.get_valid_access_token(provider, profile)
-        key = self.backend.get_relying_party_keys()
-        private_key = jwcrypto.jwk.JWK.from_json(key)
-        # CSS Fails with a cryptic error if this field doesn't exist
-        private_key["alg"] = "RS256"
+        extra["Authorization"] = "DPoP " + access_token
+        return self.http_client.request(method, url, headers=dict(extra), **kwargs)
 
-        headers = {"Authorization": ("DPoP " + access_token), "DPoP": make_token_for(private_key, url, method)}
+    def get(self, provider, profile, url, params=None, **kwargs):
+        return self.request("GET", provider, profile, url, params=params, **kwargs)
 
-        return headers
+    def head(self, provider, profile, url, **kwargs):
+        kwargs.setdefault("allow_redirects", False)
+        return self.request("HEAD", provider, profile, url, **kwargs)
+
+    def options(self, provider, profile, url, **kwargs):
+        return self.request("OPTIONS", provider, profile, url, **kwargs)
+
+    def post(self, provider, profile, url, data=None, json=None, **kwargs):
+        return self.request("POST", provider, profile, url, data=data, json=json, **kwargs)
+
+    def put(self, provider, profile, url, data=None, **kwargs):
+        return self.request("PUT", provider, profile, url, data=data, **kwargs)
+
+    def patch(self, provider, profile, url, data=None, **kwargs):
+        return self.request("PATCH", provider, profile, url, data=data, **kwargs)
+
+    def delete(self, provider, profile, url, **kwargs):
+        return self.request("DELETE", provider, profile, url, **kwargs)
 
     def generate_authentication_url(self, webid_or_provider, registration_request, redirect_url):
         log_messages = []
@@ -181,7 +211,7 @@ class SolidClient:
         log_messages.append(f"client_id {client_id}")
 
         code_verifier, code_challenge = solid.make_verifier_challenge()
-        state = dpop.make_random_string()
+        state = secrets.token_urlsafe(32)
 
         assert self.backend.get_state_data(state) is None
         self.backend.set_state_data(state, code_verifier, provider)
