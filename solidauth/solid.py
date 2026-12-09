@@ -90,6 +90,13 @@ def fetch_graph(url: str) -> rdflib.Graph:
     return graph
 
 
+def issuers_for_webid(webid: str) -> list[str]:
+    """Return the OIDC issuers listed for this WebID in its profile."""
+    graph = fetch_graph(webid)
+    predicate = rdflib.URIRef("http://www.w3.org/ns/solid/terms#oidcIssuer")
+    return [str(value) for value in graph.objects(rdflib.URIRef(webid), predicate)]
+
+
 def lookup_provider_from_profile(profile_url: str) -> str | None:
     """Find the OIDC issuer (provider) of a WebID profile.
 
@@ -116,17 +123,12 @@ def lookup_provider_from_profile(profile_url: str) -> str | None:
 
     # Canonical path: fetch the card and look for its issuer triple.
     try:
-        graph = fetch_graph(profile_url)
+        issuers = issuers_for_webid(profile_url)
     except RdfFetchError as exc:
         logger.debug("Could not fetch profile card %s: %s", profile_url, exc)
         return None
 
-    issuer = rdflib.URIRef("http://www.w3.org/ns/solid/terms#oidcIssuer")
-    triples = list(graph.triples((None, issuer, None)))
-    if triples:
-        # first item in the response, 3rd item in the triple
-        return triples[0][2].toPython()
-    return None
+    return issuers[0] if issuers else None
 
 
 def is_webid(url: str) -> bool:

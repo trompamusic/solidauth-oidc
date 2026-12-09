@@ -1,6 +1,7 @@
 from unittest.mock import Mock, patch
 
 import pytest
+import rdflib
 import requests
 
 from solidauth import httpclient, solid
@@ -47,9 +48,7 @@ class TestLookupProviderFromProfile:
         mock_response.headers = {}
         mock_request.return_value = mock_response
 
-        mock_graph = Mock()
-        mock_graph.triples.return_value = []
-        mock_fetch_graph.return_value = mock_graph
+        mock_fetch_graph.return_value = rdflib.Graph()
 
         result = solid.lookup_provider_from_profile("https://alice.example.com/profile/card#me")
 
