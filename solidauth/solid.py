@@ -151,7 +151,10 @@ def get_openid_configuration(op_url):
 
     r = httpclient.HttpClient().request("GET", url)
     r.raise_for_status()
-    return r.json()
+    configuration = r.json()
+    if configuration.get("issuer") != op_url:
+        raise ValueError("Discovery issuer mismatch")
+    return configuration
 
 
 def load_op_jwks(op_config):

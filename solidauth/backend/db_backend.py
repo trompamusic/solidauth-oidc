@@ -52,8 +52,15 @@ class DBBackend(SolidBackend):
             return None
 
     def save_resource_server_keys(self, provider, keys):
-        rsk = db.ResourceServerKeys(provider=provider, data=keys)
-        self.session.add(rsk)
+        rows = self.session.query(db.ResourceServerKeys).filter_by(provider=provider)
+        if not rows.update({"data": keys}):
+            try:
+                with self.session.begin_nested():
+                    self.session.add(db.ResourceServerKeys(provider=provider, data=keys))
+            except sqlalchemy.exc.IntegrityError:
+                # Another worker filled this issuer's cache during discovery.
+                if not rows.update({"data": keys}):
+                    raise
         self.session.commit()
 
     def get_client_registration(self, provider):

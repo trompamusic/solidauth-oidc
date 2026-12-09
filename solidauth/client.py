@@ -71,6 +71,28 @@ class SolidClient:
         solid.validate_provider_configuration(provider_config)
         return provider_config
 
+    def get_issuer_signing_keys(self, issuer: str, kid: str | None = None) -> dict:
+        """Read the issuer's signing keys from the database.
+
+        If keys for the issuer do not exist, or if specific key ID is requested
+        for an issuer, and it doesn't exist, then re-fetch keys.
+
+        Raises:
+            ValueError: If a specific key ID is requested for an issuer but it doesn't exist
+        """
+        stored_keys = self.backend.get_resource_server_keys(issuer)
+        if stored_keys is not None and (kid is None or any(key.get("kid") == kid for key in stored_keys["keys"])):
+            return stored_keys
+
+        configuration = self.backend.get_resource_server_configuration(issuer)
+        if configuration is None:
+            configuration = solid.get_openid_configuration(issuer)
+        keys = solid.load_op_jwks(configuration)
+        self.backend.save_resource_server_keys(issuer, keys)
+        if kid is not None and not any(key.get("kid") == kid for key in keys["keys"]):
+            raise ValueError(f"No key found with kid: {kid}")
+        return keys
+
     def get_valid_access_token(self, provider, profile):
         """Check if the authentication is valid for the given provider and profile and return the access token.
         If the token exists but is expired, try and refresh it.
@@ -162,8 +184,6 @@ class SolidClient:
         logger.debug(f"Provider for this user is: {provider}")
 
         provider_config = self.backend.get_resource_server_configuration(provider)
-        provider_jwks = self.backend.get_resource_server_keys(provider)
-        had_complete_cache = provider_config is not None and provider_jwks is not None
         if provider_config is not None:
             try:
                 solid.validate_provider_configuration(provider_config)
@@ -176,16 +196,6 @@ class SolidClient:
             solid.validate_provider_configuration(provider_config)
             provider = provider_config.get("issuer", provider)
             self.backend.save_resource_server_configuration(provider, provider_config)
-
-        if provider_jwks is None:
-            keys = solid.load_op_jwks(provider_config)
-            self.backend.save_resource_server_keys(provider, keys)
-
-        if had_complete_cache:
-            log_messages.append(f"Configuration for {provider} already exists, skipping setup")
-            logger.debug(f"Configuration for {provider} already exists, skipping")
-        else:
-            log_messages.append("Got configuration and jwks for provider")
 
         if self.client_id_document_url is not None:
             client_id = self.client_id_document_url
@@ -265,13 +275,13 @@ class SolidClient:
 
         if success:
             id_token = resp["id_token"]
-            server_jwks = self.backend.get_resource_server_keys(provider)
 
             # Extract the key ID from the JWT header
             kid = solid.get_jwt_kid(id_token)
 
             try:
                 # Select the correct key based on the kid
+                server_jwks = self.get_issuer_signing_keys(provider, kid)
                 key = solid.select_jwk_by_kid(server_jwks, kid)
 
                 # Validate and decode the ID token

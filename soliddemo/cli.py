@@ -262,13 +262,13 @@ def exchange_auth(code, state, provider, use_client_id_document):
 
     if success:
         id_token = resp["id_token"]
-        server_jwks = backend.get_resource_server_keys(provider)
 
         # Extract the key ID from the JWT header
         kid = solid.get_jwt_kid(id_token)
 
         try:
             # Select the correct key based on the kid
+            server_jwks = c.get_issuer_signing_keys(provider, kid)
             key = solid.select_jwk_by_kid(server_jwks, kid)
 
             # Validate and decode the ID token
