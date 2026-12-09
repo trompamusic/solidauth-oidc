@@ -134,6 +134,21 @@ def is_webid(url: str) -> bool:
     return lookup_provider_from_profile(url) is not None
 
 
+def _fetch_https_json(url):
+    def require_https(target):
+        if urllib.parse.urlsplit(target).scheme != "https":
+            raise ValueError("OIDC discovery and signing key URLs must use HTTPS")
+
+    def check_redirect(response, **kwargs):
+        if response.is_redirect:
+            require_https(urllib.parse.urljoin(response.url, response.headers["Location"]))
+
+    require_https(url)
+    response = httpclient.HttpClient().request("GET", url, hooks={"response": check_redirect})
+    response.raise_for_status()
+    return response.json()
+
+
 def get_openid_configuration(op_url):
     """
 
@@ -149,9 +164,7 @@ def get_openid_configuration(op_url):
     else:
         url = op_url + "/" + path
 
-    r = httpclient.HttpClient().request("GET", url)
-    r.raise_for_status()
-    configuration = r.json()
+    configuration = _fetch_https_json(url)
     if configuration.get("issuer") != op_url:
         raise ValueError("Discovery issuer mismatch")
     return configuration
@@ -165,9 +178,7 @@ def load_op_jwks(op_config):
     """
     if "jwks_uri" not in op_config:
         raise ValueError("Cannot find 'jwks_uri'")
-    r = httpclient.HttpClient().request("GET", op_config["jwks_uri"])
-    r.raise_for_status()
-    return r.json()
+    return _fetch_https_json(op_config["jwks_uri"])
 
 
 def generate_keys():
