@@ -364,8 +364,10 @@ def dynamic_registration(registration_request, op_config):
         )
         httpclient.acquire(op_config["registration_endpoint"])
         registration_response = client.register(op_config["registration_endpoint"], **registration_request)
-    logger.debug("Registration response: %s", registration_response)
-    return registration_response.to_dict()
+    registration = registration_response.to_dict()
+    # The response also holds the client secret and registration access token
+    logger.debug("Registered client %s", registration.get("client_id"))
+    return registration
 
 
 def make_verifier_challenge():
@@ -400,16 +402,6 @@ def generate_authorization_request(configuration, redirect_url, client_id, state
 
 
 def validate_auth_callback(keypair, code_verifier, auth_code, provider_info, client_id, redirect_uri, auth=None):
-    print(f"{keypair=}")
-    print(f"{code_verifier=}")
-    print(f"{auth_code=}")
-    print(f"{provider_info=}")
-    print(f"{client_id=}")
-    print(f"{redirect_uri=}")
-    print(f"{auth=}")
-    print(f"{provider_info['token_endpoint']=}")
-    print(f"{httpclient.make_dpop_proof(keypair, provider_info['token_endpoint'], 'POST')=}")
-
     # Exchange auth code for access token
     resp = httpclient.HttpClient(keypair).request(
         "POST",
@@ -452,12 +444,6 @@ def refresh_auth_token(keypair, provider_info, client_id, token_response, auth=N
         auth=auth,
         allow_redirects=False,
     )
-    print(f"url: {provider_info['token_endpoint']}")
-    print(f"headers: {httpclient.make_dpop_proof(keypair, provider_info['token_endpoint'], 'POST')}")
-    print(f"data: {data}")
-    print(f"auth: {auth}")
-    print(f"allow_redirects: {False}")
-    print(f"timeout: {10}")
     if resp.status_code == 429:
         raise TokenRefreshRateLimited(httpclient.retry_after_seconds(resp))
     try:
