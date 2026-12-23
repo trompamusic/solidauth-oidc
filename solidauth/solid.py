@@ -364,7 +364,7 @@ def dynamic_registration(registration_request, op_config):
         )
         httpclient.acquire(op_config["registration_endpoint"])
         registration_response = client.register(op_config["registration_endpoint"], **registration_request)
-    logger.debug("Registration response: %s", registration_response)
+    logger.debug("Registered client %s", registration_response["client_id"])
     return registration_response.to_dict()
 
 
@@ -400,17 +400,12 @@ def generate_authorization_request(configuration, redirect_url, client_id, state
 
 
 def validate_auth_callback(keypair, code_verifier, auth_code, provider_info, client_id, redirect_uri, auth=None):
-    print(f"{keypair=}")
-    print(f"{code_verifier=}")
-    print(f"{auth_code=}")
-    print(f"{provider_info=}")
-    print(f"{client_id=}")
-    print(f"{redirect_uri=}")
-    print(f"{auth=}")
-    print(f"{provider_info['token_endpoint']=}")
-    print(f"{httpclient.make_dpop_proof(keypair, provider_info['token_endpoint'], 'POST')=}")
-
-    # Exchange auth code for access token
+    logger.debug(
+        "Exchanging authorization code at %s, client_id=%s, redirect_uri=%s",
+        provider_info["token_endpoint"],
+        client_id,
+        redirect_uri,
+    )
     resp = httpclient.HttpClient(keypair).request(
         "POST",
         provider_info["token_endpoint"],
@@ -426,6 +421,7 @@ def validate_auth_callback(keypair, code_verifier, auth_code, provider_info, cli
         auth=auth,
         allow_redirects=False,
     )
+    logger.debug("Authorization code exchange returned HTTP %s", resp.status_code)
     try:
         resp.raise_for_status()
         result = resp.json()
@@ -439,6 +435,7 @@ def validate_auth_callback(keypair, code_verifier, auth_code, provider_info, cli
 
 
 def refresh_auth_token(keypair, provider_info, client_id, token_response, auth=None):
+    logger.debug("Refreshing token at %s, client_id=%s", provider_info["token_endpoint"], client_id)
     refresh_token = token_response.data["refresh_token"]
     data = {
         "grant_type": "refresh_token",
@@ -452,12 +449,7 @@ def refresh_auth_token(keypair, provider_info, client_id, token_response, auth=N
         auth=auth,
         allow_redirects=False,
     )
-    print(f"url: {provider_info['token_endpoint']}")
-    print(f"headers: {httpclient.make_dpop_proof(keypair, provider_info['token_endpoint'], 'POST')}")
-    print(f"data: {data}")
-    print(f"auth: {auth}")
-    print(f"allow_redirects: {False}")
-    print(f"timeout: {10}")
+    logger.debug("Token refresh returned HTTP %s", resp.status_code)
     if resp.status_code == 429:
         raise TokenRefreshRateLimited(httpclient.retry_after_seconds(resp))
     try:
@@ -465,9 +457,6 @@ def refresh_auth_token(keypair, provider_info, client_id, token_response, auth=N
         result = resp.json()
         return True, result
     except requests.exceptions.HTTPError:
-        logger.debug(f"Error refreshing token: HTTP {resp.status_code}")
-        logger.debug(f"Response headers: {dict(resp.headers)}")
-        logger.debug(f"Response body: {resp.text}")
         try:
             data = resp.json()
         except ValueError:
